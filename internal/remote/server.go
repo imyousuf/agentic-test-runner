@@ -32,8 +32,10 @@ type Server struct {
 	viewOnly bool
 	upgrader websocket.Upgrader
 	// allowed are the host names besides localhost and an address that the
-	// live view answers to (see AllowHosts).
+	// live view answers to, and origins the origins of its page at them --
+	// a name, or a name and a port (see AllowHosts).
 	allowed map[string]bool
+	origins map[string]bool
 }
 
 /*

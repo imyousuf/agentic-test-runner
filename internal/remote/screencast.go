@@ -653,15 +653,15 @@ func (s *Streamer) stop() {
 	// The capture's bindings are removed while the page can still be asked to.
 	s.stopActions()
 	if page != nil {
-		bounded := page.Timeout(cdpTimeout)
-		_ = proto.PageStopScreencast{}.Call(bounded)
+		_ = proto.PageStopScreencast{}.Call(page.Timeout(cdpTimeout))
 		// And the domains the tap enabled are turned off. With Runtime left
 		// on, Chrome puts a removed binding back into every new document of
 		// the tab, one more for each visit, and the tab keeps sending this
-		// session its console and network traffic for nobody.
-		_ = proto.RuntimeDisable{}.Call(bounded)
-		_ = proto.NetworkDisable{}.Call(bounded)
-		_ = proto.LogDisable{}.Call(bounded)
+		// session its console and network traffic for nobody. Each call has
+		// a budget of its own, so a slow one does not cost the rest theirs.
+		_ = proto.RuntimeDisable{}.Call(page.Timeout(cdpTimeout))
+		_ = proto.NetworkDisable{}.Call(page.Timeout(cdpTimeout))
+		_ = proto.LogDisable{}.Call(page.Timeout(cdpTimeout))
 	}
 	if cancel != nil {
 		cancel()

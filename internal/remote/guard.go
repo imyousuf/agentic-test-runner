@@ -106,7 +106,19 @@ func (s *Server) originAllowed(r *http.Request) bool {
 	if err != nil || u.Host == "" {
 		return false // includes "null", from a sandboxed frame or a file
 	}
-	return strings.EqualFold(u.Host, r.Host) || s.hostListed(u.Host)
+	return strings.EqualFold(u.Host, r.Host) || s.originListed(u)
+}
+
+// originListed reports whether a page's origin is at a listed name. A port is
+// part of an origin: another port on the proxy's host is another application,
+// so an origin with one matches only a name listed with that port, and one
+// without matches a name listed without.
+func (s *Server) originListed(u *url.URL) bool {
+	name := hostOnly(u.Host)
+	if p := u.Port(); p != "" {
+		return s.origins[net.JoinHostPort(name, p)]
+	}
+	return s.origins[name]
 }
 
 /*
@@ -115,17 +127,28 @@ view answers to: the public name of a reverse proxy in front of it, or a LAN
 name. Every name listed is one a page on it may drive the browser from, so it
 is a name the person running this controls -- never a wildcard.
 */
+//
+// A name may carry a port, "live.example.com:8443", for a page served on
+// one; the live view answers to that name on any port either way.
 func (s *Server) AllowHosts(hosts []string) *Server {
-	s.allowed = map[string]bool{}
+	s.allowed, s.origins = map[string]bool{}, map[string]bool{}
 	for _, h := range hosts {
-		if h = hostOnly(h); h != "" {
-			s.allowed[h] = true
+		name := hostOnly(h)
+		if name == "" {
+			continue
+		}
+		s.allowed[name] = true
+		if _, port, err := net.SplitHostPort(strings.ToLower(h)); err == nil && port != "" {
+			s.origins[net.JoinHostPort(name, port)] = true
+		} else {
+			s.origins[name] = true
 		}
 	}
 	return s
 }
 
-// hostListed reports whether a Host or Origin host names one of AllowHosts.
+// hostListed reports whether a request's Host names one of AllowHosts, on
+// whatever port.
 func (s *Server) hostListed(hostport string) bool {
 	return s.allowed[hostOnly(hostport)]
 }

@@ -173,3 +173,29 @@ func TestAnAllowedHostIsTheLiveViewsOwn(t *testing.T) {
 		t.Errorf("POST from an unlisted origin = %d, want 403", code)
 	}
 }
+
+// A port is part of an origin: another port on the proxy's host is another
+// application. A name listed with a port matches only that port.
+func TestAListedNameMatchesTheOriginsPort(t *testing.T) {
+	s := testServer(t, false).AllowHosts([]string{"live.example.com", "app.example.com:8443"})
+	for origin, want := range map[string]bool{
+		"https://live.example.com":     true,
+		"http://live.example.com:3000": false,
+		"https://app.example.com:8443": true,
+		"https://app.example.com":      false,
+		"https://other.example.com":    false,
+		"https://x.live.example.com":   false,
+	} {
+		r := localRequest(http.MethodGet, "/ws", nil)
+		r.Header.Set("Origin", origin)
+		if got := s.checkOrigin(r); got != want {
+			t.Errorf("Origin %s: allowed = %v, want %v", origin, got, want)
+		}
+	}
+	// The name answers on any port, as a Host.
+	r := localRequest(http.MethodGet, "/", nil)
+	r.Host = "app.example.com"
+	if code := serve(t, s, r); code != http.StatusOK {
+		t.Errorf("GET / with Host app.example.com = %d, want 200", code)
+	}
+}

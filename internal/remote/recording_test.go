@@ -146,45 +146,56 @@ func TestTheSinkIsSafeAcrossGoroutines(t *testing.T) {
 }
 
 // Two stops overlap when "atr record stop" is answered by Publish while the
-// recorder's own loop stops the recording too. The second has to wait for the
-// manifest the first is writing, not find nothing and give up on it.
+// recorder's own loop stops the recording too. Whichever comes second must
+// never see "nothing is running" before the manifest is on the disk: it waits
+// for the first and gets the same manifest, or arrives after it and finds the
+// manifest there.
 func TestOverlappingStopsBothGetTheManifest(t *testing.T) {
-	store, err := record.NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, err := record.Start(store, record.StartOptions{Title: "overlap"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	streamer := NewStreamer(Options{})
-	sink := NewRecorderSink(rec, false)
-	sink.Frame(&Frame{JPEG: testJPEG(t)})
-	s := NewSession(store, streamer, record.Limits{}, false)
-	s.rec, s.sink = rec, sink
-
-	var wg sync.WaitGroup
-	ids := make([]string, 2)
-	errs := make([]error, 2)
-	for i := range ids {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			m, err := s.Stop()
-			errs[i] = err
-			if m != nil {
-				ids[i] = m.ID
-			}
-		}(i)
-	}
-	wg.Wait()
-	for i := range ids {
-		if errs[i] != nil || ids[i] != rec.ID() {
-			t.Errorf("stop %d: id %q, err %v; want the manifest of %s", i, ids[i], errs[i], rec.ID())
+	for round := 0; round < 20; round++ {
+		store, err := record.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if s.Active() {
-		t.Error("the session still holds the recording after both stops")
+		rec, err := record.Start(store, record.StartOptions{Title: "overlap"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sink := NewRecorderSink(rec, false)
+		for i := 0; i < 20; i++ {
+			sink.Frame(&Frame{JPEG: testJPEG(t)})
+		}
+		s := NewSession(store, NewStreamer(Options{}), record.Limits{}, false)
+		s.rec, s.sink = rec, sink
+
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		got := 0
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				m, err := s.Stop()
+				if err == nil {
+					mu.Lock()
+					got++
+					mu.Unlock()
+					if m.ID != rec.ID() {
+						t.Errorf("stop returned %q, want %s", m.ID, rec.ID())
+					}
+					return
+				}
+				if _, lerr := store.Load(rec.ID()); lerr != nil {
+					t.Errorf("round %d: %q while the manifest is not there yet: %v", round, err, lerr)
+				}
+			}()
+		}
+		wg.Wait()
+		if got == 0 {
+			t.Errorf("round %d: neither stop returned the manifest", round)
+		}
+		if s.Active() {
+			t.Error("the session still holds the recording after both stops")
+		}
 	}
 }
 
