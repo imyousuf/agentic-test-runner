@@ -142,3 +142,46 @@ func TestTheSinkIsSafeAcrossGoroutines(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Two stops overlap when "atr record stop" is answered by Publish while the
+// recorder's own loop stops the recording too. The second has to wait for the
+// manifest the first is writing, not find nothing and give up on it.
+func TestOverlappingStopsBothGetTheManifest(t *testing.T) {
+	store, err := record.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := record.Start(store, record.StartOptions{Title: "overlap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamer := NewStreamer(Options{})
+	sink := NewRecorderSink(rec, false)
+	sink.Frame(&Frame{JPEG: testJPEG(t)})
+	s := NewSession(store, streamer, record.Limits{}, false)
+	s.rec, s.sink = rec, sink
+
+	var wg sync.WaitGroup
+	ids := make([]string, 2)
+	errs := make([]error, 2)
+	for i := range ids {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			m, err := s.Stop()
+			errs[i] = err
+			if m != nil {
+				ids[i] = m.ID
+			}
+		}(i)
+	}
+	wg.Wait()
+	for i := range ids {
+		if errs[i] != nil || ids[i] != rec.ID() {
+			t.Errorf("stop %d: id %q, err %v; want the manifest of %s", i, ids[i], errs[i], rec.ID())
+		}
+	}
+	if s.Active() {
+		t.Error("the session still holds the recording after both stops")
+	}
+}

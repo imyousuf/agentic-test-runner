@@ -218,7 +218,7 @@ export function marks(
   // sends a frame every few seconds, and a mark snapped back to one seeks to a
   // moment before its own event -- whose row the dock then hides.
   const placed = events
-    .map((ev) => ({ ev, at: Math.min(place(ev.atMs), total) }))
+    .map((ev) => ({ ev, at: Math.max(0, Math.min(place(ev.atMs), total)) }))
     .sort((a, b) => a.at - b.at);
 
   const out: Mark[] = [];

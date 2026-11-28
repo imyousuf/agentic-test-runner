@@ -35,6 +35,11 @@ const detachedEnv = "ATR_RECORD_DETACHED"
 // started.
 func detached() bool { return os.Getenv(detachedEnv) == "1" }
 
+// detachedLogEnv names the log a detached recorder writes to, so that it can
+// remove it once it has stopped cleanly: a log is worth keeping only when
+// something went wrong, and one per recording would otherwise pile up.
+const detachedLogEnv = "ATR_RECORD_LOG"
+
 /*
 spawnRecorder runs this same binary again, detached, and waits until it says it
 is recording.
@@ -80,7 +85,7 @@ func spawnRecorder(cmd *cobra.Command) error {
 	child.Stdout = logf
 	child.Stderr = logf
 	child.Stdin = nil
-	child.Env = append(os.Environ(), detachedEnv+"=1")
+	child.Env = append(os.Environ(), detachedEnv+"=1", detachedLogEnv+"="+logf.Name())
 	child.SysProcAttr = detachAttr()
 	if err := child.Start(); err != nil {
 		return fmt.Errorf("starting the recorder: %w", err)
@@ -111,7 +116,7 @@ func spawnRecorder(cmd *cobra.Command) error {
 			}
 			fmt.Printf("  Output: %s\n", filepath.Join(store.Root(), l.ID))
 			fmt.Printf("  PID:    %d\n", l.PID)
-			fmt.Printf("  Log:    %s\n", logf.Name())
+			fmt.Printf("  Log:    %s  (kept if the recorder fails)\n", logf.Name())
 			fmt.Printf("  Stop:   %s\n", stopHint)
 			return nil
 		}
@@ -265,8 +270,9 @@ func stopOne(store *record.Store, l record.Live, timeout time.Duration) error {
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf(
-				"asked it to stop, but no manifest after %s; if process %d is gone, "+
-					"run \"atr record repair %s\"", timeout, l.PID, l.ID)
+				"asked it to stop, but no manifest after %s. If process %d is gone, "+
+					"run \"atr record repair %s\"; if it is still running, it predates "+
+					"stop requests: interrupt it (kill -INT %d)", timeout, l.PID, l.ID, l.PID)
 		}
 		time.Sleep(poll)
 	}

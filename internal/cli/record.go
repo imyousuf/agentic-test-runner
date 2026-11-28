@@ -153,7 +153,16 @@ func runRecordStart(cmd *cobra.Command, _ []string) error {
 	return spawnRecorder(cmd)
 }
 
-func runRecord(cmd *cobra.Command, _ []string) error {
+func runRecord(cmd *cobra.Command, _ []string) (err error) {
+	if detached() {
+		defer func() {
+			if err == nil {
+				// On Windows this fails, as the file is still this
+				// process's output, and the log stays.
+				_ = os.Remove(os.Getenv(detachedLogEnv))
+			}
+		}()
+	}
 	f := cmd.Flags()
 	output, _ := f.GetString("output")
 	title, _ := f.GetString("title")

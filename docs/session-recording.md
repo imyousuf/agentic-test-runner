@@ -370,7 +370,9 @@ from the frames journal, and its title and its start time come from the marker.
 - The frame name must match `^\d{6}\.jpg$`.
 - Serve through `http.ServeFileFS` over an `os.DirFS(recordingsDir)`, never through a
   `filepath.Join` on the raw input.
-- The existing token check covers every one of these routes.
+- Nothing authenticates (see `remote-live-view.md`); the guard that refuses other sites
+  and rebound host names covers every one of these routes, and `--view-only` refuses
+  every one that changes something.
 - `DELETE` removes one directory under the recordings root, and it refuses a symlink. It
   also refuses a directory with a fresh live marker, because the recorder writing it would
   keep writing frames into a path that no longer exists.
@@ -483,9 +485,12 @@ accident.
 
 `start` re-runs this binary detached and waits for the live marker before it
 prints the id, so a caller never has to write `nohup ... &` or guess a PID.
-`stop` reads the pid out of `recording.live.json`, sends `SIGINT`, and waits for
-`manifest.json`. It interrupts and never kills: a killed recorder leaves frames
-with no manifest, which is what `repair` exists to clean up.
+`stop` writes `recording.stop` into the recording's directory and waits for
+`manifest.json`. Whoever owns the recording -- the detached recorder, the live view, or
+`atr run --record` -- sees it within a second and stops only the recording. It never
+signals the process: that may be the live view, which would end for every viewer, and
+Windows has no interrupt to send. Nor does it kill: a killed recorder leaves frames with
+no manifest, which is what `repair` exists to clean up.
 
 | Flag | Default | Purpose |
 |---|---|---|

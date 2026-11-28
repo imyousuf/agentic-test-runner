@@ -64,6 +64,9 @@ export interface LiveState {
   streaming: boolean;
   viewers: number;
   viewOnly: boolean;
+  /** Whether the server has said if it is view-only. Until it has, anything
+   *  that would change the library is not offered. */
+  viewOnlyKnown: boolean;
   canRecord: boolean;
   pages: PageInfo[];
   fps: number;
@@ -84,6 +87,7 @@ export function useLiveView() {
     streaming: false,
     viewers: 0,
     viewOnly: false,
+    viewOnlyKnown: false,
     canRecord: false,
     pages: [],
     fps: 0,
@@ -149,6 +153,7 @@ export function useLiveView() {
               streaming: msg.streaming,
               viewers: msg.viewers,
               viewOnly: msg.viewOnly ?? s.viewOnly,
+              viewOnlyKnown: s.viewOnlyKnown || msg.viewOnly !== undefined,
               canRecord: msg.canRecord ?? s.canRecord,
             }));
           }

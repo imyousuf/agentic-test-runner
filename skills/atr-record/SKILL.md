@@ -49,9 +49,10 @@ jq '.devtools.errors' ~/.atr/recordings/$ID/manifest.json
 ```
 
 `atr record start` runs the recording in the background, so **never wrap it in
-`nohup ... &`** and never hunt for its process id. `atr record stop` finds it,
-interrupts it, and waits for `manifest.json` — so a script can stop and read
-immediately, with no sleep.
+`nohup ... &`** and never hunt for its process id. `atr record stop` asks it to
+stop, and waits for `manifest.json` — so a script can stop and read
+immediately, with no sleep. It stops a recording the live view or `atr run
+--record` is writing the same way, and stops only the recording.
 
 Use `--quiet` when capturing the id. The friendly output contains a `PID:` line,
 and `PID:` contains `ID:`, so a naive grep picks up both.
@@ -135,9 +136,9 @@ recording with it. Use `--policy pin` to hold one tab.
 **Never `pkill -f atr`.** The pattern matches your own shell.
 
 **Never `SIGKILL` a recorder.** A killed recorder leaves every frame on disk and
-no manifest, and nothing will play it. `atr record stop` sends `SIGINT` for this
-reason. If one was killed anyway, `atr record repair <id>` rebuilds the manifest
-from `frames.jsonl`.
+no manifest, and nothing will play it. `atr record stop` asks rather than kills
+for this reason. If one was killed anyway, `atr record repair <id>` rebuilds the
+manifest from `frames.jsonl`.
 
 ## Exit codes
 

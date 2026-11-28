@@ -120,7 +120,14 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	spool, err := os.CreateTemp("", "atr-import-*.zip")
+	// Spooled beside the recordings rather than in the temporary directory,
+	// which is memory on some systems: an upload can be gigabytes.
+	root := s.session.Store().Root()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	spool, err := os.CreateTemp(root, ".upload-*.zip")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

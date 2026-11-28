@@ -103,12 +103,14 @@ export function Player({ id, onBack }: Props) {
    * unless quiet stretches are being skipped, when it is squeezed like one.
    */
   const lastAt = frames.length > 0 ? frames[frames.length - 1].atMs : 0;
-  const endAt = Math.max(
+  // A loop, not a spread: an imported manifest can carry more events than a
+  // call can take arguments.
+  let endAt = Math.max(
     lastAt,
     frames.length > 0 && manifest ? frames[0].atMs + manifest.durationMs : 0,
     log.length > 0 ? log[log.length - 1].atMs : 0,
-    ...(manifest?.events ?? []).map((ev) => ev.atMs),
   );
+  for (const ev of manifest?.events ?? []) endAt = Math.max(endAt, ev.atMs);
   const tailMs = skipIdle ? Math.min(endAt - lastAt, IDLE_SHOWN_MS) : endAt - lastAt;
   const total = playAt.length > 0 ? playAt[playAt.length - 1] + Math.max(IDLE_SHOWN_MS, tailMs) : 0;
 
@@ -120,10 +122,11 @@ export function Player({ id, onBack }: Props) {
   );
 
   /** How much real time the current cuts remove. */
-  const cutMs = act.spans.reduce(
-    (n, sp, i) => (sp.idle && collapsed(i) ? n + Math.max(0, sp.realMs - IDLE_SHOWN_MS) : n),
-    0,
-  );
+  const cutMs =
+    act.spans.reduce(
+      (n, sp, i) => (sp.idle && collapsed(i) ? n + Math.max(0, sp.realMs - IDLE_SHOWN_MS) : n),
+      0,
+    ) + Math.max(0, endAt - lastAt - tailMs);
 
   /** indexAt finds the last frame whose turn has come. */
   const indexAt = useCallback(

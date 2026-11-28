@@ -207,10 +207,16 @@ func (s *Session) Start(title string) (string, error) {
 }
 
 // Stop ends the recording and writes its manifest.
+//
+// The recording stays the session's until its manifest is on the disk. Two
+// stops can overlap -- "atr record stop" answered by Publish while the
+// recorder's own loop stops it too -- and the second has to wait for the
+// first and get its manifest. Let go of the recording any earlier and the
+// second finds nothing running and no manifest yet, and a recorder that
+// exits on that takes the half-written manifest with it.
 func (s *Session) Stop() (*record.Manifest, error) {
 	s.mu.Lock()
 	rec, sink := s.rec, s.sink
-	s.rec, s.sink = nil, nil
 	s.mu.Unlock()
 
 	if rec == nil {
@@ -219,7 +225,16 @@ func (s *Session) Stop() (*record.Manifest, error) {
 	// Detach first. Stopping a recording must not interrupt the people who
 	// are still watching the live view.
 	s.streamer.RemoveSink(sink)
-	return rec.Stop()
+	// Recorder.Stop runs once; a call that overlaps it waits for it and gets
+	// the same manifest.
+	m, err := rec.Stop()
+
+	s.mu.Lock()
+	if s.rec == rec {
+		s.rec, s.sink = nil, nil
+	}
+	s.mu.Unlock()
+	return m, err
 }
 
 // Status reports the recording in progress, or an idle status.
