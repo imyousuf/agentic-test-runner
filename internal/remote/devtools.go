@@ -116,9 +116,17 @@ func (s *Streamer) startTap(bound *rod.Page, targetID string) {
 		MaxResourceBufferSize: &zero,
 		MaxPostDataSize:       &zero,
 	}
-	if network.Call(enabled) != nil ||
-		(proto.RuntimeEnable{}).Call(enabled) != nil ||
-		(proto.LogEnable{}).Call(enabled) != nil {
+	if err := firstErr(
+		func() error { return network.Call(enabled) },
+		func() error { return (proto.RuntimeEnable{}).Call(enabled) },
+		func() error { return (proto.LogEnable{}).Call(enabled) },
+	); err != nil {
+		// Said in the log itself: a journal with no line for this tab would
+		// read as a page that said nothing.
+		s.log(record.LogEvent{
+			T: record.LogTap, TS: nowMs(), TargetID: targetID,
+			Text: "the log could not be started on this tab: " + clip(err.Error(), maxText),
+		})
 		return
 	}
 
@@ -355,10 +363,21 @@ func (t *tap) allow(now time.Time) bool {
 
 // scrub takes the query string off a URL when the recording asked for it.
 func (t *tap) scrub(u string) string {
+	u = clipURL(u)
 	if !t.redact {
 		return u
 	}
 	return redactURL(u)
+}
+
+// firstErr runs fns in order and returns the first error.
+func firstErr(fns ...func() error) error {
+	for _, fn := range fns {
+		if err := fn(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // redactURL drops what follows the path: the query string, and the fragment,

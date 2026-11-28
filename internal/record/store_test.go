@@ -285,22 +285,84 @@ func TestTwoRecordingsInOneSecondGetTwoDirectories(t *testing.T) {
 	}
 }
 
-// A manifest that names another recording would list as that one, and a
-// rename of this one would then write over it.
-func TestLoadRefusesAManifestForAnotherRecording(t *testing.T) {
+// The directory is the recording. A manifest that names another one -- an
+// archive's, or a directory renamed by hand -- is read as this one's, so it
+// lists under its own directory and a rename of it never reaches the other.
+func TestTheDirectoryDecidesTheID(t *testing.T) {
 	s := newTestStore(t)
-	if _, err := s.Create("20260101-000000-innocent"); err != nil {
+	for _, id := range []string{"20260101-000000-innocent", "20260101-000000-victim"} {
+		if _, err := s.Create(id); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(Manifest{Version: 2, ID: "20260101-000000-victim", Title: id})
+		if err := os.WriteFile(filepath.Join(s.Root(), id, manifestFile), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := s.Load("20260101-000000-innocent")
+	if err != nil {
 		t.Fatal(err)
 	}
-	data, _ := json.Marshal(Manifest{Version: 2, ID: "20260101-000000-victim"})
-	if err := os.WriteFile(filepath.Join(s.Root(), "20260101-000000-innocent", manifestFile), data, 0o644); err != nil {
+	if m.ID != "20260101-000000-innocent" {
+		t.Errorf("loaded as %q", m.ID)
+	}
+	if err := s.Rename("20260101-000000-innocent", "renamed"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Load("20260101-000000-innocent"); err == nil {
-		t.Error("Load accepted a manifest that claims another id")
+	if v, _ := s.Load("20260101-000000-victim"); v == nil || v.Title != "20260101-000000-victim" {
+		t.Errorf("the rename reached the other recording: %+v", v)
 	}
-	if err := s.Rename("20260101-000000-innocent", "x"); err == nil {
-		t.Error("Rename went ahead")
+}
+
+// A manifest that will not load still knows what the journals do not, and a
+// repair keeps it.
+func TestRepairKeepsWhatAManifestKnew(t *testing.T) {
+	s := newTestStore(t)
+	id, dir, err := s.CreateNew(time.Now(), "Keep me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := newWriter(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.write(1, 0, []byte("x"), 320, 240, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.close(); err != nil {
+		t.Fatal(err)
+	}
+	broken, _ := json.Marshal(Manifest{Version: 2, ID: id, Title: "Keep me",
+		Events: []Event{{AtMs: 5, T: "click", Reason: "Pay"}},
+		Frames: []FrameRecord{{Seq: 1, File: "../not-a-frame"}}})
+	if err := os.WriteFile(filepath.Join(dir, manifestFile), broken, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.Repair(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Title != "Keep me" || len(m.Events) != 1 || m.Events[0].Reason != "Pay" {
+		t.Errorf("the repair lost what the manifest knew: %+v", m)
+	}
+}
+
+// One line too long to read is skipped, not the end of the read.
+func TestAnOverlongJournalLineIsSkipped(t *testing.T) {
+	var lines []string
+	lines = append(lines, `{"seq":1,"file":"000001.jpg"}`)
+	lines = append(lines, `{"seq":2,"file":"`+strings.Repeat("x", maxLine+10)+`"}`)
+	lines = append(lines, `{"seq":3,"file":"000003.jpg"}`)
+	path := filepath.Join(t.TempDir(), journalFile)
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	frames, err := readJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(frames) != 2 || frames[1].Seq != 3 {
+		t.Errorf("read %+v, want frames 1 and 3", frames)
 	}
 }
 

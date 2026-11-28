@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -277,21 +278,22 @@ func loadManifest(dir, id string) (*Manifest, error) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("the manifest of %s is not valid JSON: %w", id, err)
 	}
-	// A manifest that names another recording would list as that one, and a
-	// rename of this one would then write over it.
-	if m.ID != id {
-		return nil, fmt.Errorf("the manifest in %s claims to be %q", id, m.ID)
-	}
+	// The directory is the recording, whatever its manifest says. One that
+	// names another recording -- an archive's, or a directory renamed by
+	// hand -- would otherwise list as that one, and a rename of this one
+	// would write over it.
+	m.ID = id
 	if err := m.checkFrames(); err != nil {
 		return nil, fmt.Errorf("the manifest of %s %w", id, err)
 	}
 	return &m, nil
 }
 
-// maxManifestBytes caps a manifest. An hour at ten frames a second writes a
-// few megabytes; this leaves room for a long recording and none for one built
-// to exhaust the memory of whoever lists the library.
-const maxManifestBytes = 64 << 20
+// maxManifestBytes caps a manifest. A frame costs about 200 bytes of it, so
+// this is some ten million frames -- days of a busy page -- and still bounds
+// what an archive built to exhaust the memory of whoever lists the library
+// can ask for.
+const maxManifestBytes = 2 << 30
 
 /*
 checkFrames refuses a manifest that names a frame file it could not have
@@ -404,18 +406,40 @@ func (s *Store) Repair(id string) (*Manifest, error) {
 		files[f.File] = true
 	}
 	events, dt := recoverLog(dir)
+	// Timed as finish does: from the first frame kept, which the ring may
+	// have moved past the start, to the last thing that happened.
+	origin := kept[0].AtMs
+	end := kept[len(kept)-1].AtMs
+	for _, e := range events {
+		end = max(end, e.AtMs)
+	}
 	m := &Manifest{
 		Version:    Version,
 		ID:         id,
 		Title:      live.Title,
-		StartedAt:  started,
-		StoppedAt:  started.Add(time.Duration(kept[len(kept)-1].AtMs) * time.Millisecond),
-		DurationMs: kept[len(kept)-1].AtMs,
+		StartedAt:  started.Add(time.Duration(origin) * time.Millisecond),
+		StoppedAt:  started.Add(time.Duration(end) * time.Millisecond),
+		DurationMs: end - origin,
 		Frames:     kept,
 		Events:     events,
 		Shared:     len(kept) - len(files),
 		Bytes:      dirBytes(filepath.Join(dir, framesDir)),
 		DevTools:   dt,
+	}
+	// A manifest that is there but would not load -- frames that are not
+	// frame files, one too large -- still knows what the journals do not: the
+	// title, the marks, the settings it was recorded with. Those are kept.
+	if old, ok := readManifestLoosely(dir); ok {
+		if old.Title != "" {
+			m.Title = old.Title
+		}
+		if len(old.Events) > 0 {
+			m.Events = old.Events
+		}
+		m.Options, m.Browser = old.Options, old.Browser
+		if old.DevTools != nil {
+			m.DevTools = old.DevTools
+		}
 	}
 	if err := s.Save(m); err != nil {
 		return nil, err
@@ -423,6 +447,20 @@ func (s *Store) Repair(id string) (*Manifest, error) {
 	// A stop asked for while the recorder was dying is answered now.
 	_ = os.Remove(filepath.Join(dir, stopFile))
 	return m, nil
+}
+
+// readManifestLoosely reads whatever manifest is in dir, without the checks
+// Load makes, for Repair to keep what it knew.
+func readManifestLoosely(dir string) (*Manifest, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, manifestFile))
+	if err != nil {
+		return nil, false
+	}
+	var m Manifest
+	if json.Unmarshal(data, &m) != nil {
+		return nil, false
+	}
+	return &m, true
 }
 
 // readJournal reads frames.jsonl. A truncated last line is expected after a
@@ -435,20 +473,47 @@ func readJournal(path string) ([]FrameRecord, error) {
 	defer func() { _ = f.Close() }()
 
 	var out []FrameRecord
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(line) == 0 {
-			continue
-		}
+	err = eachLine(f, func(line []byte) {
 		var fr FrameRecord
-		if err := json.Unmarshal(line, &fr); err != nil {
+		if json.Unmarshal(line, &fr) == nil {
+			out = append(out, fr)
+		}
+	})
+	return out, err
+}
+
+// maxLine is the longest journal line read. A longer one is skipped, not the
+// end of the read: bufio.Scanner stops at the first, and a repair then lost
+// every line after it.
+const maxLine = 1 << 20
+
+// eachLine calls fn with every non-empty line of r no longer than maxLine.
+func eachLine(r io.Reader, fn func([]byte)) error {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var line []byte
+	long := false
+	for {
+		chunk, isPrefix, err := br.ReadLine()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !long {
+			line = append(line, chunk...)
+			if len(line) > maxLine {
+				long, line = true, line[:0]
+			}
+		}
+		if isPrefix {
 			continue
 		}
-		out = append(out, fr)
+		if !long && len(line) > 0 {
+			fn(line)
+		}
+		line, long = line[:0], false
 	}
-	return out, nil
 }
 
 func dirBytes(dir string) int64 {

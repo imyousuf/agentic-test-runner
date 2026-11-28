@@ -362,14 +362,11 @@ func ReadLog(dir string) ([]LogEvent, error) {
 	defer func() { _ = f.Close() }()
 
 	var out []LogEvent
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	for sc.Scan() {
+	err = eachLine(f, func(line []byte) {
 		var ev LogEvent
-		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
-			continue
+		if json.Unmarshal(line, &ev) == nil {
+			out = append(out, ev)
 		}
-		out = append(out, ev)
-	}
-	return out, nil
+	})
+	return out, err
 }

@@ -237,6 +237,19 @@ func (s *Session) Stop() (*record.Manifest, error) {
 	return m, err
 }
 
+// stopIf stops rec if it is still the session's recording. Publish decides
+// to stop one recording, and a stop and a new start can land between that
+// and the call: what was meant for the old one must not end the new one.
+func (s *Session) stopIf(rec *record.Recorder) (*record.Manifest, error) {
+	s.mu.Lock()
+	current := s.rec
+	s.mu.Unlock()
+	if current != rec {
+		return nil, fmt.Errorf("that recording has already stopped")
+	}
+	return s.Stop()
+}
+
 // Status reports the recording in progress, or an idle status.
 func (s *Session) Status() record.Status {
 	s.mu.Lock()
@@ -294,7 +307,7 @@ func (s *Session) Publish(ctx context.Context) {
 				case !rec.Full():
 					note = "the recording was stopped by \"atr record stop\""
 				}
-				if _, err := s.Stop(); err != nil {
+				if _, err := s.stopIf(rec); err != nil {
 					s.broadcastRecord(record.Status{}, err.Error())
 					continue
 				}

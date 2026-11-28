@@ -18,6 +18,11 @@ import (
 // the recorder's own default stops at 1 GB.
 const maxImportBytes int64 = 4 << 30
 
+// maxImportedManifest caps the manifest of an imported recording: some
+// 300,000 frames, hours of a busy page. A recording made here is held only to
+// maxManifestBytes, since nobody but its owner wrote it.
+const maxImportedManifest = 64 << 20
+
 // maxImportFiles caps how many entries an archive may hold. A recording of an
 // hour at ten frames a second is thirty-six thousand.
 const maxImportFiles = 200_000
@@ -256,8 +261,15 @@ func archiveID(zr *zip.Reader) (string, error) {
 		}
 		defer func() { _ = rc.Close() }()
 
+		// Refused before it is read: zip holds an entry to the size it states,
+		// so a small archive cannot expand into a manifest that every listing
+		// of the library would then have to parse.
+		if f.UncompressedSize64 > maxImportedManifest {
+			return "", fmt.Errorf("the archive's %s is %d bytes, more than the %d an import takes",
+				manifestFile, f.UncompressedSize64, maxImportedManifest)
+		}
 		var m Manifest
-		if err := json.NewDecoder(io.LimitReader(rc, 1<<28)).Decode(&m); err != nil {
+		if err := json.NewDecoder(io.LimitReader(rc, maxImportedManifest+1)).Decode(&m); err != nil {
 			return "", fmt.Errorf("reading %s: %w", manifestFile, err)
 		}
 		if !ValidID(m.ID) {

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Encode turns a recording into an MP4 next to its frames.
@@ -45,6 +46,7 @@ func EncodeWith(ctx context.Context, s *Store, id string, opts EncodeOptions) (s
 	// page that asked for it closes -- leaves a file with no index, and one
 	// written in place would replace a good MP4 with it. Two encodes of one
 	// recording would share both files.
+	removeStaleEncodes(dir)
 	list, err := os.CreateTemp(dir, ".concat-*.txt")
 	if err != nil {
 		return "", fmt.Errorf("failed to write the frame list: %w", err)
@@ -107,6 +109,20 @@ func EncodeWith(ctx context.Context, s *Store, id string, opts EncodeOptions) (s
 		return "", fmt.Errorf("failed to put the MP4 in place: %w", err)
 	}
 	return out, nil
+}
+
+// removeStaleEncodes deletes what an encode killed outright left behind: its
+// defers never ran. Only files older than any encode runs, so a concurrent
+// one keeps its own.
+func removeStaleEncodes(dir string) {
+	for _, pattern := range []string{".concat-*.txt", ".encode-*.mp4"} {
+		matches, _ := filepath.Glob(filepath.Join(dir, pattern))
+		for _, m := range matches {
+			if st, err := os.Stat(m); err == nil && time.Since(st.ModTime()) > 2*time.Hour {
+				_ = os.Remove(m)
+			}
+		}
+	}
 }
 
 /*
