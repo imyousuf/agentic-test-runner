@@ -2,10 +2,15 @@ package cli
 
 import (
 	"bytes"
+	"image"
+	"image/jpeg"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/imyousuf/agentic-test-runner/internal/record"
 )
 
 // The bug this replaced: "record" ran the recorder and ignored its arguments,
@@ -177,7 +182,9 @@ func TestBinaryRejectsTheOldFootguns(t *testing.T) {
 		{"record", "begin"},
 		{"record"},
 	} {
-		out, err := exec.Command(exe, args...).CombinedOutput()
+		run := exec.Command(exe, args...)
+		run.Env = isolatedHome(t)
+		out, err := run.CombinedOutput()
 		if err == nil {
 			t.Errorf("atr %s exited 0:\n%s", strings.Join(args, " "), out)
 		}
@@ -185,6 +192,16 @@ func TestBinaryRejectsTheOldFootguns(t *testing.T) {
 			t.Errorf("atr %s started a recording:\n%s", strings.Join(args, " "), out)
 		}
 	}
+}
+
+// isolatedHome is the environment with HOME pointed at an empty directory. The
+// binary checks for an update before every command, which with the developer's
+// own HOME means a network call, a write to their ~/.atr, and possibly the
+// binary under test replacing itself with a release.
+func isolatedHome(t *testing.T) []string {
+	t.Helper()
+	home := t.TempDir()
+	return append(os.Environ(), "HOME="+home, "USERPROFILE="+home)
 }
 
 func buildATR(t *testing.T) string {
@@ -195,4 +212,71 @@ func buildATR(t *testing.T) string {
 		t.Skipf("cannot build atr here: %v\n%s", err, out)
 	}
 	return exe
+}
+
+// Stop asks, and never signals the process in the marker. That process may be
+// "atr remote" or "atr run", and here it is this test: a signal would end it.
+func TestStopAsksTheOwnerInsteadOfSignallingIt(t *testing.T) {
+	store, err := record.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := record.Start(store, record.StartOptions{Title: "Owned elsewhere", Source: "live-view"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Write(record.Image{JPEG: blankJPEG(t)})
+	running, err := store.Running()
+	if err != nil || len(running) != 1 {
+		t.Fatalf("Running() = %v, %v; want the one recording", running, err)
+	}
+	if running[0].PID != os.Getpid() {
+		t.Fatalf("the marker names pid %d, not this test", running[0].PID)
+	}
+
+	// The owner, as Session.Publish does it.
+	owner := make(chan error, 1)
+	go func() {
+		for !r.StopRequested() {
+			time.Sleep(20 * time.Millisecond)
+		}
+		_, err := r.Stop()
+		owner <- err
+	}()
+
+	if err := stopOne(store, running[0], 10*time.Second); err != nil {
+		t.Fatalf("stopOne: %v", err)
+	}
+	if err := <-owner; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func blankJPEG(t *testing.T) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, image.NewGray(image.Rect(0, 0, 16, 16)), nil); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// Two "atr record start" calls race, and each prints the id of its own child.
+func TestStartMatchesItsChildByPID(t *testing.T) {
+	store, err := record.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := record.Start(store, record.StartOptions{Title: "Mine", Source: "cli"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = r.Stop() }()
+
+	if l, ok := startedBy(store, os.Getpid()); !ok || l.ID != r.ID() {
+		t.Errorf("startedBy(this pid) = %+v, %v; want %s", l, ok, r.ID())
+	}
+	if l, ok := startedBy(store, os.Getpid()+1); ok {
+		t.Errorf("startedBy(another pid) = %+v; want nothing", l)
+	}
 }

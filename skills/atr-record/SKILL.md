@@ -152,7 +152,7 @@ not, so a job can gate on it without parsing the output.
 ## The live view
 
 ```bash
-atr remote --port 7788                  # prints a tokenised URL
+atr remote --port 7788                  # prints http://127.0.0.1:7788/
 atr remote --view-only                  # a link that cannot touch the browser
 atr remote --redact-query               # same URL stripping as the recorder
 ```
@@ -161,8 +161,9 @@ The page shows the browser, a tab strip that can switch, close and open tabs, a
 ● Record button, and a DevTools dock with Console, Network and Issues. Past
 recordings are under `#/recordings`.
 
-The URL carries a token. Anyone with the link can drive the browser unless
-`--view-only` is set.
+Nothing authenticates. Anyone who can reach the port can drive the browser, and
+everything it is logged in to, unless `--view-only` is set. It binds 127.0.0.1;
+reach another machine's live view through an SSH tunnel, never by binding wider.
 
 A recording the live view started can be stopped from the page. One that
 `atr record` started cannot — the page says who owns it and offers no button

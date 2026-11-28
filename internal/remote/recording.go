@@ -229,7 +229,9 @@ func elsewhereJSON(live []record.Live) []map[string]any {
 // page shows the elapsed time and the frame count without polling.
 //
 // It also enforces the limits: a recording that reaches --max-duration or
-// --max-size stops itself and keeps what it captured.
+// --max-size stops itself and keeps what it captured. And it answers "atr
+// record stop", which asks rather than signals. Whoever owns a session runs
+// this, or neither works.
 func (s *Session) Publish(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -244,12 +246,18 @@ func (s *Session) Publish(ctx context.Context) {
 			rec := s.rec
 			s.mu.Unlock()
 
-			if rec != nil && rec.Full() {
+			// "atr record stop" asks through the recording directory, whoever
+			// owns it, so it stops the recording and not this process.
+			if rec != nil && (rec.Full() || rec.StopRequested()) {
+				note := "the recording reached its limit and stopped"
+				if !rec.Full() {
+					note = "the recording was stopped by \"atr record stop\""
+				}
 				if _, err := s.Stop(); err != nil {
 					s.broadcastRecord(record.Status{}, err.Error())
 					continue
 				}
-				s.broadcastRecord(record.Status{}, "the recording reached its limit and stopped")
+				s.broadcastRecord(record.Status{}, note)
 				wasActive = false
 				continue
 			}

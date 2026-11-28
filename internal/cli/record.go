@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"syscall"
@@ -255,7 +256,7 @@ func runRecord(cmd *cobra.Command, _ []string) error {
 	fmt.Printf("  Browser: %s  (attached, not owned)\n", streamer.Version())
 	fmt.Printf("  Output:  %s\n", filepath.Join(store.Root(), id))
 	fmt.Printf("  Policy:  %s\n", policy)
-	fmt.Println("  Stop:    Ctrl+C")
+	fmt.Println("  Stop:    Ctrl+C, or \"atr record stop\"")
 	fmt.Println()
 
 	progress := time.NewTicker(time.Second)
@@ -269,11 +270,16 @@ loop:
 		case <-progress.C:
 			st := session.Status()
 			if !st.Recording {
-				// A limit stopped it, and Publish already wrote the manifest.
+				// A limit or "atr record stop" stopped it, and Publish
+				// already wrote the manifest.
 				break loop
 			}
-			fmt.Printf("\r  %s  %d frames  %s  %d dropped   ",
-				elapsed(st.ElapsedMs), st.Frames, humanBytes(st.Bytes), st.Dropped)
+			// A detached recorder writes to a log nobody watches, and a line
+			// a second would only fill it.
+			if !detached() {
+				fmt.Printf("\r  %s  %d frames  %s  %d dropped   ",
+					elapsed(st.ElapsedMs), st.Frames, humanBytes(st.Bytes), st.Dropped)
+			}
 		}
 	}
 	fmt.Println()
@@ -437,10 +443,19 @@ func newRecordDoctorCmd() *cobra.Command {
 		Long: `Check every dependency that recording needs, and say how to fix each one.
 
 The command exits 0 when recording will work and 1 when it will not. A warning
-does not fail the check.`,
+does not fail the check.
+
+Recording needs no ffmpeg: only an MP4 does. So a missing ffmpeg is a warning,
+unless --encode mp4 asks for the check a recording started that way would make.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			output, _ := cmd.Flags().GetString("output")
 			attach, _ := cmd.Flags().GetString("attach")
+			encodeMode, _ := cmd.Flags().GetString("encode")
+			switch encodeMode {
+			case "none", "mp4":
+			default:
+				return fmt.Errorf("--encode must be none or mp4, not %q", encodeMode)
+			}
 
 			store, err := record.NewStore(output)
 			if err != nil {
@@ -460,8 +475,11 @@ does not fail the check.`,
 			}
 
 			checks := record.Preflight{
-				Root: store.Root(), Encode: true, Pages: pages,
+				Root: store.Root(), Encode: encodeMode == "mp4", Pages: pages,
 			}.Run()
+			if encodeMode != "mp4" {
+				checks = append(checks, ffmpegNotice())
+			}
 
 			if derr != nil {
 				fmt.Printf("  ✗  %-20s %v\n", "browser", derr)
@@ -493,7 +511,20 @@ does not fail the check.`,
 	}
 	cmd.Flags().StringP("output", "o", "", "Recordings directory (default: ~/.atr/recordings)")
 	cmd.Flags().String("attach", "", "CDP endpoint, such as cdp://127.0.0.1:9222")
+	cmd.Flags().String("encode", "none", "Check for what this encoding needs too: none or mp4")
 	return cmd
+}
+
+// ffmpegNotice says whether an MP4 can be made here, as a warning at most:
+// nothing about recording needs one.
+func ffmpegNotice() record.Check {
+	if path, err := exec.LookPath("ffmpeg"); err == nil {
+		return record.Check{Name: "ffmpeg", OK: true, Detail: path}
+	}
+	return record.Check{
+		Name: "ffmpeg", Warn: true,
+		Detail: "not on PATH; needed only for an MP4 (--encode mp4, \"atr record encode\")",
+	}
 }
 
 // sessionRecorder records one browser, one test at a time.
@@ -506,6 +537,8 @@ type sessionRecorder struct {
 	streamer *remote.Streamer
 	session  *remote.Session
 	cancel   context.CancelFunc
+	// id is the recording the last start began, or empty when it failed.
+	id string
 }
 
 func newSessionRecorder(cdpEndpoint string) (*sessionRecorder, error) {
@@ -532,25 +565,47 @@ func newSessionRecorder(cdpEndpoint string) (*sessionRecorder, error) {
 	go streamer.Watch(ctx)
 	go streamer.Heartbeat(ctx, 5*time.Second)
 
+	session := remote.NewSession(store, streamer, record.Limits{MaxDuration: 30 * time.Minute}, false)
+	session.SetSource("run")
+	// Publish is what answers "atr record stop" and enforces the limit.
+	go session.Publish(ctx)
+
 	return &sessionRecorder{
 		store:    store,
 		streamer: streamer,
-		session:  remote.NewSession(store, streamer, record.Limits{MaxDuration: 30 * time.Minute}, false),
+		session:  session,
 		cancel:   cancel,
 	}, nil
 }
 
-// start begins a recording of whatever tab is in front now.
-func (s *sessionRecorder) start(title string) (string, error) {
-	// The test may have just opened its own tab, so pick the front one again.
-	if err := s.streamer.Select(""); err != nil {
+// start begins a recording of the tab with this target id, which is the one
+// the test drives. With none it takes the tab in front.
+//
+// Named rather than guessed where it can be: "in front" is whichever tab
+// reports itself visible, and when ATR opens each page in a window of its own,
+// more than one does.
+func (s *sessionRecorder) start(title, targetID string) (string, error) {
+	s.id = ""
+	if err := s.streamer.Select(targetID); err != nil {
 		return "", err
 	}
-	return s.session.Start(title)
+	id, err := s.session.Start(title)
+	if err == nil {
+		s.id = id
+	}
+	return id, err
 }
 
+// stop ends the recording, or returns the manifest of one that has ended
+// already: a limit, or "atr record stop", stops it from under the test.
 func (s *sessionRecorder) stop() (*record.Manifest, error) {
-	return s.session.Stop()
+	m, err := s.session.Stop()
+	if err != nil && s.id != "" {
+		if loaded, lerr := s.store.Load(s.id); lerr == nil {
+			return loaded, nil
+		}
+	}
+	return m, err
 }
 
 func (s *sessionRecorder) dir(id string) string {

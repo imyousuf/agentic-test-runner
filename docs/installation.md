@@ -108,7 +108,8 @@ go build -tags noweb -o atr ./cmd/atr
 
 The Makefile supports cross-compilation:
 
-These targets compile the Go binary only. Run `make web` first.
+These targets compile the Go binary, with the committed `web/dist` embedded. Run
+`make web` first only if you changed `web/src`.
 
 ```bash
 # Build for all platforms
@@ -232,7 +233,6 @@ Download the latest release and replace the existing binary.
 ### From Source
 ```bash
 git pull
-make web
 make install
 ```
 

@@ -98,7 +98,7 @@ needs no X server or VNC and works with a headless browser on a server.
 
 ```bash
 atr browser start --headless
-atr remote                  # prints http://127.0.0.1:7788/?t=<token>
+atr remote                  # prints http://127.0.0.1:7788/ (no login: keep it on loopback)
 atr remote --view-only      # watch without input
 atr remote setup            # install as a systemd/launchd service
 atr remote setup --check    # report state, change nothing

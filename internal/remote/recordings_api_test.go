@@ -48,9 +48,9 @@ func do(t *testing.T, s *Server, method, path string, body string) *httptest.Res
 	t.Helper()
 	var r *http.Request
 	if body == "" {
-		r = httptest.NewRequest(method, path, nil)
+		r = localRequest(method, path, nil)
 	} else {
-		r = httptest.NewRequest(method, path, strings.NewReader(body))
+		r = localRequest(method, path, strings.NewReader(body))
 	}
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, r)

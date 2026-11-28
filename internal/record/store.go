@@ -309,6 +309,8 @@ func (s *Store) Repair(id string) (*Manifest, error) {
 	if err := s.Save(m); err != nil {
 		return nil, err
 	}
+	// A stop asked for while the recorder was dying is answered now.
+	_ = os.Remove(filepath.Join(dir, stopFile))
 	return m, nil
 }
 

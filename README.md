@@ -237,11 +237,11 @@ atr browser start --headless
 atr remote
 ```
 
-The command prints a URL with an access token:
+The command prints the URL of the live view:
 
 ```
 ATR live view
-  URL:     http://127.0.0.1:7788/?t=8f2c...
+  URL:     http://127.0.0.1:7788/
   Browser: Chrome/151.0.7922.170  (attached, not owned)
   Pages:   2
 ```
@@ -260,11 +260,15 @@ atr remote setup                      # install a service that keeps it running
 ssh -L 7788:127.0.0.1:7788 myserver
 ```
 
-Then open `http://127.0.0.1:7788/?t=<token>`.
+Then open `http://127.0.0.1:7788/`.
 
-`atr remote setup` writes a systemd user unit on Linux, or a launchd agent on macOS, and stores
-a token in `~/.atr/remote.env` so the URL is stable. Use `--check` to report the state, and
-`--uninstall` to remove the service.
+The live view authenticates nobody: whoever reaches the port has full control of the browser
+and everything it is logged in to. It binds `127.0.0.1` by default, answers only to
+`localhost` or an IP address, and refuses requests that other sites make through your
+browser. Reach a remote machine through an SSH tunnel rather than by opening the port.
+
+`atr remote setup` writes a systemd user unit on Linux, or a launchd agent on macOS. Use
+`--check` to report the state, and `--uninstall` to remove the service.
 
 | Flag | Default | Purpose |
 |---|---|---|

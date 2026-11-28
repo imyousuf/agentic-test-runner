@@ -430,7 +430,9 @@ func runBehaviorTest(ctx context.Context, cfg *config.Config, cwd string) error 
 	if recordFlag {
 		sessionRec, err = newSessionRecorder(b.CDPEndpoint())
 		if err != nil {
-			return err
+			// The recorder could not start, which says nothing about the
+			// application under test.
+			return exitWith(ExitInfra, fmt.Errorf("starting the session recorder: %w", err))
 		}
 		defer sessionRec.Close()
 	}
@@ -544,7 +546,15 @@ func runBehaviorTest(ctx context.Context, cfg *config.Config, cwd string) error 
 			if title == "" {
 				title = strings.TrimSuffix(filepath.Base(testFile), ".test.txt")
 			}
-			if id, rerr := sessionRec.start(title); rerr != nil {
+			target := testPageTarget
+			if target == "" {
+				for _, p := range b.ListPages() {
+					if p.Current {
+						target = p.TargetID
+					}
+				}
+			}
+			if id, rerr := sessionRec.start(title, target); rerr != nil {
 				fmt.Fprintf(os.Stderr, "Warning: the recording did not start: %v\n", rerr)
 			} else {
 				fmt.Printf("Recording %s\n", id)

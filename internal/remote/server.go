@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"net"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -71,20 +69,9 @@ func (s *Server) WithSession(session *Session) *Server {
 }
 
 // checkOrigin rejects a page from another site that tries to drive the browser.
+// guard has refused such a request already; this is the socket's own say.
 func (s *Server) checkOrigin(r *http.Request) bool {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true // a non-browser client, such as a test
-	}
-	u, err := url.Parse(origin)
-	if err != nil {
-		return false
-	}
-	host, _, err := net.SplitHostPort(u.Host)
-	if err != nil {
-		host = u.Host
-	}
-	return host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1"
+	return originAllowed(r)
 }
 
 // Handler builds the routes.
@@ -97,7 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/ws", s.handleWS)
 	mux.Handle("/", http.FileServer(http.FS(s.assets)))
 
-	return mux
+	return s.guard(mux)
 }
 
 func writeJSON(w http.ResponseWriter, code int, body any) {
@@ -115,7 +102,21 @@ func (s *Server) handlePages(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"pages": pages})
 }
 
+// requirePOST answers a request that changes something but is not a POST. A
+// GET is what an <img> on another site sends, and an older browser marks it
+// with nothing that tells it from the live view's own.
+func requirePOST(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodPost {
+		return true
+	}
+	writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "use POST"})
+	return false
+}
+
 func (s *Server) handleSelect(w http.ResponseWriter, r *http.Request) {
+	if !requirePOST(w, r) {
+		return
+	}
 	id := r.URL.Query().Get("id")
 	if err := s.streamer.Select(id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -125,6 +126,9 @@ func (s *Server) handleSelect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNavigate(w http.ResponseWriter, r *http.Request) {
+	if !requirePOST(w, r) {
+		return
+	}
 	// The WebSocket path is not the only way in: a read-only server has to
 	// refuse here too, or reaching the port at all is enough to drive it.
 	if s.viewOnly {

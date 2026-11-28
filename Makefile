@@ -51,12 +51,12 @@ endif
 	cd web && npm run build
 
 # web/dist is committed, so //go:embed is satisfied on a fresh clone with no
-# Node. Listing the sources still means make refreshes it when they change and
-# skips it otherwise, so an ordinary build does not shell out to npm.
-WEB_SRC=$(wildcard web/src/*) web/index.html web/package.json \
-	web/package-lock.json web/vite.config.ts web/tsconfig.json
-
-web/dist/index.html: $(WEB_SRC)
+# Node, and it is built here only when it is missing. It is not rebuilt when
+# web/src is newer: a checkout writes files in no useful order, so on a fresh
+# clone the sources look newer than the build, and every build -- the release
+# runners' included -- would run npm. After changing web/src, run "make web"
+# and commit the result; CI's web-assets job fails if that was forgotten.
+web/dist/index.html:
 	@$(MAKE) web
 
 ## build: Build the binary (run "make web" first: web/dist is embedded)

@@ -1,7 +1,9 @@
 # `atr record` — Session Recording
 
-Status: draft for review
-Command: `atr record --output run/`
+Status: implemented. This is the design as it was proposed; where it and the shipped
+commands differ -- recording starts with `atr record start`, there is no WebM, no
+`--strict`, and `atr run` has no `--keep-last` -- `atr record --help` is right.
+Command: `atr record start --title "Checkout flow"`
 Depends on: `internal/remote` (the `atr remote` live view). The rename from `rdp` to
 `remote` is a prerequisite. This document uses the new names.
 
@@ -514,16 +516,12 @@ need a file.
 atr run --behavior tests/login.test.txt --record
 ```
 
-The flag is off by default. When it is set, `atr run` starts a recorder before the first
-step and stops it after the last one. `--record-title` defaults to the test file name, so
-the list reads `login.test.txt` instead of a timestamp.
+The flag is off by default. When it is set, `atr run` records each test: it starts once the
+test's tab is open, records that tab, and stops when the test ends. `--record-title`
+defaults to the test file name, so the list reads `login` instead of a timestamp. The run
+prints each recording's id and directory, which is where a failed test's recording is found.
 
-The recording id reaches the result, and `FailureContext` carries the path
-(`internal/capture/types.go`). A failed test then points at the recording that shows it
-fail.
-
-The size limits apply here too. In CI, `--record --keep-last 60s` keeps only the seconds
-before the failure.
+A recording of a run stops after 30 minutes, like any other.
 
 ## 10. Dependencies and errors
 
@@ -871,7 +869,7 @@ Activity detection:
 | 4a | Manifest version 2: change scores, shared files, `Scrubber` | You can see where the session had a person in it, and skip the rest. |
 | 5 | `concat.txt`, ffmpeg, Export, `atr record encode`, `atr record doctor` | You can send someone an MP4. |
 | 6 | `--keep-last`, `--max-size`, `--heartbeat`, `repair` | Safe to leave running. |
-| 7 | `atr run --behavior --record`, the path in `FailureContext` | A failed test carries its recording. |
+| 7 | `atr run --behavior --record` | Each test leaves a recording, named in the run's output. |
 
 Phases 1 to 4 are the ask: about 900 lines of Go and 700 lines of React.
 

@@ -1249,7 +1249,11 @@ func runBrowserRecord(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Println("Recording started. Interact with the browser.")
-	fmt.Println("Press Ctrl+C or click \"Stop\" in the browser overlay to finish.")
+	if recordOverlay {
+		fmt.Println("Press Ctrl+C or click \"Stop\" in the browser overlay to finish.")
+	} else {
+		fmt.Println("Press Ctrl+C to finish.")
+	}
 
 	// Wait for stop signal (Ctrl+C or overlay stop)
 	sigCh := make(chan os.Signal, 1)

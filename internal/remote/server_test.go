@@ -2,11 +2,21 @@ package remote
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"testing/fstest"
 )
+
+// localRequest is a request the way the live view's own page sends it: to
+// 127.0.0.1, by name. httptest's default host, example.com, is one guard
+// refuses.
+func localRequest(method, target string, body io.Reader) *http.Request {
+	r := httptest.NewRequest(method, target, body)
+	r.Host = "127.0.0.1:7788"
+	return r
+}
 
 func testServer(t *testing.T, viewOnly bool) *Server {
 	t.Helper()
@@ -51,7 +61,7 @@ func TestViewOnlyRefusesNavigateOverREST(t *testing.T) {
 	s := testServer(t, true)
 
 	rec := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/api/navigate?t=sekret&url=http://evil.example/", nil)
+	r := localRequest(http.MethodPost, "/api/navigate?url=http://evil.example/", nil)
 	s.Handler().ServeHTTP(rec, r)
 
 	if rec.Code != http.StatusForbidden {
@@ -66,7 +76,7 @@ func TestNavigateReachesTheStreamerWhenNotViewOnly(t *testing.T) {
 	s := testServer(t, false)
 
 	rec := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/api/navigate?t=sekret&url=http://example.com/", nil)
+	r := localRequest(http.MethodPost, "/api/navigate?url=http://example.com/", nil)
 	s.Handler().ServeHTTP(rec, r)
 
 	// No browser is attached, so the streamer rejects it -- but with its own
@@ -118,17 +128,18 @@ The live view authenticates nobody, on purpose: a token that changed on every
 restart broke the URL people had bookmarked and the cookie their browser held,
 both at once.
 
-What that leaves has to be true, so it is pinned here. Everything is served,
-and --view-only is still enforced -- it is the only guard left, so it cannot
-quietly depend on a credential that no longer exists.
+What that leaves has to be true, so it is pinned here. Everything is served
+to the live view's own page, and --view-only is still enforced -- with guard,
+which refuses other sites, it is all that is left, so it cannot quietly depend
+on a credential that no longer exists.
 */
 func TestEverythingIsServedWithoutACredential(t *testing.T) {
 	s := testServer(t, false)
 	for _, path := range []string{"/", "/api/pages"} {
 		rec := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code == http.StatusUnauthorized {
-			t.Errorf("%s answered 401; nothing authenticates any more", path)
+		s.Handler().ServeHTTP(rec, localRequest(http.MethodGet, path, nil))
+		if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+			t.Errorf("%s answered %d; nothing authenticates any more", path, rec.Code)
 		}
 	}
 }
@@ -137,7 +148,7 @@ func TestViewOnlyStillHoldsWithoutACredential(t *testing.T) {
 	s := testServer(t, true)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec,
-		httptest.NewRequest(http.MethodPost, "/api/navigate?url=https://example.com", nil))
+		localRequest(http.MethodPost, "/api/navigate?url=https://example.com", nil))
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("navigate on a view-only server = %d, want 403", rec.Code)
 	}

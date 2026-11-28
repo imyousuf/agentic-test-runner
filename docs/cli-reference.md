@@ -396,12 +396,13 @@ EOF
 atr browser record [flags]        # Record browser interactions as a behavior test
 ```
 
-Records user interactions in the browser and outputs a `.test.txt` behavior test file. Captures clicks, form fills, keyboard shortcuts, navigation, and scroll events. A floating overlay appears in the browser showing recorded steps in real time.
+Records user interactions in the browser and outputs a `.test.txt` behavior test file. Captures clicks, form fills, keyboard shortcuts, navigation, and scroll events. It draws nothing into the page unless `--overlay` asks for its panel of recorded steps, which then shows in screenshots and session recordings too.
 
 | Flag | Description |
 |------|-------------|
 | `--output`, `-o` | Output file path (default: `record-<timestamp>.test.txt`) |
 | `--url` | Initial URL to navigate to before recording |
+| `--overlay` | Show the panel of recorded steps, with a Stop button, in the page |
 
 ```bash
 # Record interactions and save to file
@@ -411,7 +412,7 @@ atr browser record --url https://example.com -o repro.test.txt
 atr browser record
 ```
 
-Stop recording with Ctrl+C in the terminal or the "Stop" button in the browser overlay.
+Stop recording with Ctrl+C in the terminal, or with the overlay's "Stop" button when `--overlay` is on.
 
 ### Debugging
 
@@ -553,11 +554,11 @@ atr remote --port 9000 --attach cdp://127.0.0.1:9222
 atr remote --view-only
 ```
 
-The command prints a URL containing an access token:
+The command prints the URL of the live view:
 
 ```
 ATR live view
-  URL:     http://127.0.0.1:7788/?t=8f2c...
+  URL:     http://127.0.0.1:7788/
   Browser: Chrome/151.0.7922.170  (attached, not owned)
   Pages:   2
 ```
@@ -574,10 +575,17 @@ watches.
 | `--quality <n>` | `60` | JPEG quality, 1 to 100 |
 | `--max-width <n>` | `1600` | Largest frame width |
 | `--fps <n>` | `20` | Target frame rate |
+| `--output`, `-o` | `~/.atr/recordings` | Where the page records to and reads recordings from |
+| `--redact-query` | `false` | Drop the query string from every URL in the recording's log |
+| `--change-threshold <f>` | `0.002` | Activity score the player treats as movement, 0 to 1 |
+| `--keep-every <d>` | `2s` | Write a frame of its own at least this often, even on a still page |
+| `--keep-all` | `false` | Write every frame to its own file |
 
-**Security:** a viewer gets full control of that browser and its cookies. The default
-bind is loopback only. Reach a remote machine through an SSH tunnel rather than opening
-the port:
+**Security:** nothing authenticates, so a viewer gets full control of that browser and
+its cookies. The default bind is loopback only, the server answers only to `localhost` or
+an IP address (so a site cannot rebind its own name to it), and it refuses requests other
+sites make through the viewer's browser. Reach a remote machine through an SSH tunnel
+rather than opening the port:
 
 ```bash
 ssh -L 7788:127.0.0.1:7788 myserver
@@ -586,8 +594,8 @@ ssh -L 7788:127.0.0.1:7788 myserver
 ### atr remote setup
 
 Install a service that keeps the live view running: a systemd user unit on Linux, or a
-launchd agent on macOS. It binds 127.0.0.1 by default
-with owner-only permissions, so the URL is stable across restarts.
+launchd agent on macOS. It binds 127.0.0.1 by default, and the URL is the
+same across restarts.
 
 It does not install or start a browser — the browser belongs to ATR, and the live view
 attaches to whichever one ATR is driving.
@@ -596,7 +604,7 @@ attaches to whichever one ATR is driving.
 atr remote setup                 # install, enable, and print the URL
 atr remote setup --check         # report the state, change nothing
 atr remote setup --port 9000     # use another port
-atr remote setup --uninstall     # remove the service, keep the token
+atr remote setup --uninstall     # remove the service
 ```
 
 | Flag | Default | Description |
@@ -605,10 +613,63 @@ atr remote setup --uninstall     # remove the service, keep the token
 | `--bind <addr>` | `127.0.0.1` | Listen address for the service |
 | `--fps <n>` | `20` | Target frame rate |
 | `--check` | `false` | Report the state and change nothing |
-| `--uninstall` | `false` | Remove the service, keep the token |
+| `--uninstall` | `false` | Remove the service |
 
 See [Browser Live View](remote-live-view.md) for the protocol, the foreground rule, and
 troubleshooting.
+
+### atr record
+
+Record the browser ATR drives to disk: JPEG frames, a manifest with the timeline, and a
+`devtools.jsonl` of console lines, exceptions, issues and requests. `atr remote` plays a
+recording back with no video encoder; only an MP4 needs ffmpeg. Recordings live in
+`~/.atr/recordings` unless `--output`/`-o` names another directory, which every
+subcommand takes.
+
+```bash
+atr record start --title "Checkout flow"          # record in the background, print the id
+ID=$(atr record start --title "Checkout" --quiet)  # just the id
+atr record status                                  # what is recording now (exit 1: nothing)
+atr record stop                                    # stop the newest, wait for the manifest
+atr record stop "$ID"                              # stop that one; --all stops every one
+atr record list                                    # the library
+atr record export "$ID" -f bug-1234.zip            # one .zip: frames, timeline, journal
+atr record import bug-1234.zip                     # and back; --force replaces
+atr record encode "$ID"                            # an MP4, cutting still stretches
+atr record repair "$ID"                            # a manifest for one that died mid-write
+atr record rm "$ID"
+atr record doctor                                  # will recording work here?
+```
+
+`atr record start` flags:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--title <s>` | required | What the recording is for; it names the recording |
+| `--foreground` | `false` | Record in this terminal and stop on Ctrl+C |
+| `--quiet`, `-q` | `false` | Print only the recording id |
+| `--attach <url>` | discovered | CDP endpoint, such as `cdp://127.0.0.1:9222` |
+| `--policy <p>` | `follow` | When another tab comes to the front: `follow`, `pin`, or `hold` |
+| `--max-duration <d>` | `30m` | Stop after this long; `0` means no limit |
+| `--max-size <s>` | `1GB` | Stop at this size; `0` means no limit |
+| `--keep-last <d>` | none | Keep only the last part of the recording |
+| `--max-log-size <s>` | `20MB` | Cap the console and network log; `0` means no cap |
+| `--redact-query` | `false` | Drop the query string from every URL in the log |
+| `--encode <e>` | `none` | Encode when the recording stops: `none` or `mp4` |
+| `--quality <n>`, `--max-width <n>`, `--fps <n>` | `60`, `1600`, `10` | Frame quality, size and rate |
+| `--heartbeat <d>` | `5s` | Capture a frame after this much silence |
+| `--change-threshold`, `--keep-every`, `--keep-all` | | As for `atr remote` |
+
+`atr record stop` asks whoever is writing the recording to stop it -- `atr record start`'s
+recorder, the live view, or `atr run --record` -- and stops only the recording. It waits
+up to `--timeout` (default `30s`) for the manifest, so a script can read the recording as
+soon as it returns.
+
+`atr record doctor` exits 0 when recording will work and 1 when it will not. A missing
+ffmpeg is only a warning, unless `--encode mp4` asks for the checks such a recording makes.
+
+`atr run --behavior <spec> --record` records each test, and `--record-title` names the
+recordings (default: the test file name).
 
 ---
 

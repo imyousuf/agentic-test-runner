@@ -82,7 +82,7 @@ and the JPEG encoding.
         Page.startScreencast       (jpeg, quality, maxWidth, everyNthFrame)
                  │
                  ▼
-        serve HTTP on 127.0.0.1:7788, print the URL with the token
+        serve HTTP on 127.0.0.1:7788, print the URL
 ```
 
 ### 3.3 The frame path
@@ -203,7 +203,7 @@ Output:
 
 ```
 ATR live view
-  URL:     http://127.0.0.1:7788/?t=8f2c...
+  URL:     http://127.0.0.1:7788/
   Browser: Chrome/151.0.7922.170  (attached, not owned)
   Pages:   2
   Record:  off, press ● in the page (~/.atr/recordings)
@@ -226,9 +226,9 @@ atr remote setup [flags]
 | `--bind` | `127.0.0.1` | The listen address to write into the service. |
 | `--fps` | `20` | The frame rate to write into the service. |
 | `--check` | `false` | Report the state. Change nothing. |
-| `--uninstall` | `false` | Remove the service. Keep the token. |
+| `--uninstall` | `false` | Remove the service. |
 
-Setup installs a systemd user unit on Linux, or a launchd agent on macOS. It also writes a
+Setup installs a systemd user unit on Linux, or a launchd agent on macOS.
 
 Setup does not look for a browser, and it does not install one. The browser belongs to ATR
 itself. Setup also never runs `sudo`: a Linux user service needs lingering to survive a
@@ -240,7 +240,7 @@ logout, so setup prints `sudo loginctl enable-linger <user>` for you to run.
 
 ```bash
 atr browser start          # ATR starts the browser it will drive
-atr remote                    # start the live view, it prints a URL with a token
+atr remote                    # start the live view, it prints its URL
 ```
 
 Open the printed URL. You now watch the browser and can take control.
@@ -252,13 +252,13 @@ This is the usual case. The agent has no display, and a step needs a person.
 ```bash
 # 1. On the server
 atr browser start --headless     # a display is not needed, Chrome encodes the frames
-atr remote setup                    # install the service, print the URL and the token
+atr remote setup                    # install the service, print the URL
 
 # 2. On your laptop, forward the port
 ssh -L 7788:127.0.0.1:7788 myserver
 ```
 
-Then open `http://127.0.0.1:7788/?t=<token>` on your laptop.
+Then open `http://127.0.0.1:7788/` on your laptop.
 
 Add the forward to `~/.ssh/config` to avoid the flag each time:
 
@@ -273,7 +273,7 @@ control of that browser.
 ### Day to day
 
 ```bash
-atr remote setup --check                  # the URL, the token, and the service state
+atr remote setup --check                  # the URL and the service state
 systemctl --user restart atr-remote       # Linux, after the browser restarts
 journalctl --user -u atr-remote -f        # Linux, follow the log
 ```
@@ -285,7 +285,6 @@ journalctl --user -u atr-remote -f        # Linux, follow the log
 | The canvas is blank | The streamed tab is in the background, so Chrome sends no frames. Use the tab bar, or press "Hold my tab". |
 | The banner says another tab is in front | The agent moved the foreground. Section 8 explains the two policies. |
 | Every tool reports "failed to connect" | The browser restarted, so its CDP endpoint changed. Restart the live view. |
-| The page loads but the styles are missing | The token reached the document but not its assets. The server sets a cookie for this; check that cookies are allowed. |
 
 ## 6. Protocol
 
@@ -406,8 +405,21 @@ The boundary is now where the process can be reached from:
 - A non-loopback bind warns, loudly, on the way up. It is allowed: anywhere
   that needs it is a deployment, and a deployment supplies its own
   authentication -- a reverse proxy, an SSO gateway, or a private network.
-- Check the `Origin` header on the upgrade, so a page on another origin cannot
-  open the socket from a browser that can reach the port.
+- Answer only to a `Host` of `localhost` or an IP address. A site can point its
+  own name at 127.0.0.1, and would then be same-origin with the live view and
+  read every answer -- the tabs, the frames, the devtools log. An address, or
+  `localhost`, is a name no other site can take.
+- Refuse a request that the viewer's browser says another site made
+  (`Sec-Fetch-Site: cross-site`, or an `Origin` that is neither this server
+  nor loopback). A page on any site can send the browser at 127.0.0.1 even
+  though it is not shown the answer, and that is enough to navigate the browser
+  or to start, stop or delete a recording. Following a link to the live view is
+  still allowed: it is a navigation, and carries nothing back. The routes that
+  change something take only a `POST` (or `PATCH`/`DELETE`), so an older
+  browser's `<img>` cannot reach them either, and no other site may frame the
+  page.
+- Check the `Origin` header on the upgrade too, so a page on another origin
+  cannot open the socket from a browser that can reach the port.
 - `--view-only` refuses *input to the page* -- mouse, wheel, key, text, and
   navigate -- in the `Streamer`, so the REST endpoints and the WebSocket both
   inherit it rather than each keeping their own list. It is now the only guard
@@ -501,9 +513,9 @@ Implemented:
 - Unit: the hub replaces a pending frame and never grows; control messages are kept.
 - Unit: the binary frame layout round-trips.
 - Unit: endpoint resolution for the `ws://`, `http://`, `cdp://`, and bare host forms.
-- Unit: every accepted and rejected token form, and the `Origin` check.
+- Unit: the `Host` check, the cross-site refusal, and the `Origin` check.
 - Unit: `--view-only` refuses input at the streamer and returns 403 over REST.
-- Unit: `LookupToken` writes nothing; `EnsureToken` writes `0600`; plist XML escaping.
+- Unit: plist XML escaping; the installed unit mentions no token.
 
 Still manual:
 
@@ -520,7 +532,7 @@ Still manual:
 | 1 | Discovery, attach, screencast, WebSocket, canvas | You can watch the page. |
 | 2 | Mouse, keyboard, and paste | You can finish a login. |
 | 3 | Tab bar, URL bar, watchdog, and the foreground policy | You can manage pages. |
-| 4 | Token, origin check, and `--view-only` | Safe to leave running. |
+| 4 | Origin check and `--view-only` (the token was dropped later) | Safe to leave running. |
 | 5 | Adaptive quality and the status bar | Comfortable on a slow link. |
 
 Phases 1 and 2 are about 1000 lines of Go and 800 lines of React.

@@ -127,3 +127,39 @@ func TestDeleteRefusesARecordingThatIsStillBeingWritten(t *testing.T) {
 		t.Errorf("Delete after the stop: %v", err)
 	}
 }
+
+// "atr record stop" asks through the recording's directory, and whoever owns
+// the recording sees the request. A clean stop answers it, so the next
+// recording with the same directory is not born stopped.
+func TestAStopIsAskedForThroughTheDirectory(t *testing.T) {
+	s := newTestStore(t)
+	r, err := Start(s, StartOptions{Title: "Asked to stop", Source: "live-view"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Write(Image{JPEG: testJPEG(t, 64, 64)})
+	if r.StopRequested() {
+		t.Fatal("a new recording reads as asked to stop")
+	}
+	if err := s.RequestStop(r.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if !r.StopRequested() {
+		t.Fatal("RequestStop did not reach the recorder")
+	}
+	if _, err := r.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(r.Dir(), stopFile)); !os.IsNotExist(err) {
+		t.Errorf("the stop request outlived the stop: %v", err)
+	}
+}
+
+func TestRequestStopRefusesAPathForAnID(t *testing.T) {
+	s := newTestStore(t)
+	for _, id := range []string{"", "..", "../outside", "a/b"} {
+		if err := s.RequestStop(id); err == nil {
+			t.Errorf("RequestStop(%q) succeeded", id)
+		}
+	}
+}

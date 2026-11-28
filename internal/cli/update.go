@@ -590,6 +590,9 @@ func copyFile(src, dst string) error {
 
 // CheckAndAutoUpdate checks if ATR should be auto-updated on startup.
 // Call this on CLI startup. Returns true if an update was performed.
+//
+// What it says goes to stderr: it is not the output of the command it runs in
+// front of, and "ID=$(atr record start --quiet)" must capture only that.
 func CheckAndAutoUpdate() bool {
 	// Check if ~/.atr directory exists
 	configDir, err := config.ConfigDir()
@@ -630,7 +633,7 @@ func CheckAndAutoUpdate() bool {
 			return false
 		}
 
-		fmt.Println("[New dev version available, downloading...]")
+		fmt.Fprintln(os.Stderr, "[New dev version available, downloading...]")
 		if err := downloadAndInstall("dev", osName, arch); err != nil {
 			// Silent failure for background update
 			return false
@@ -641,12 +644,12 @@ func CheckAndAutoUpdate() bool {
 			_ = recordDevUpdate(release.PublishedAt)
 		}
 
-		fmt.Println("[Dev version auto-updated. Restart to use new version.]")
+		fmt.Fprintln(os.Stderr, "[Dev version auto-updated. Restart to use new version.]")
 		return true
 	}
 
 	// Stable version: check for new release
-	fmt.Println("[Checking for updates...]")
+	fmt.Fprintln(os.Stderr, "[Checking for updates...]")
 	latestTag, err := getLatestReleaseTag()
 	if err != nil {
 		return false
@@ -657,11 +660,11 @@ func CheckAndAutoUpdate() bool {
 		return false
 	}
 
-	fmt.Printf("[New version available: %s]\n", latestTag)
+	fmt.Fprintf(os.Stderr, "[New version available: %s]\n", latestTag)
 	if err := downloadAndInstall(latestTag, osName, arch); err != nil {
 		return false
 	}
 
-	fmt.Println("[Updated. Restart to use new version.]")
+	fmt.Fprintln(os.Stderr, "[Updated. Restart to use new version.]")
 	return true
 }

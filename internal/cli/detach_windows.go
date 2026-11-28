@@ -2,10 +2,13 @@ package cli
 
 import "syscall"
 
-// detachAttr gives the recorder its own process group, which is the closest
-// Windows equivalent of a session: a console Ctrl+C event aimed at this group
-// no longer reaches it.
+// detachAttr takes the recorder off the caller's console, which is the closest
+// Windows comes to a session of its own. A process group alone keeps it on the
+// console, and closing that window would end the recording.
 func detachAttr() *syscall.SysProcAttr {
-	const createNewProcessGroup = 0x00000200
-	return &syscall.SysProcAttr{CreationFlags: createNewProcessGroup}
+	const (
+		detachedProcess       = 0x00000008
+		createNewProcessGroup = 0x00000200
+	)
+	return &syscall.SysProcAttr{CreationFlags: detachedProcess | createNewProcessGroup}
 }

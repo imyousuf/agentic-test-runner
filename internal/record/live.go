@@ -2,6 +2,7 @@ package record
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -52,8 +53,41 @@ func writeLive(dir string, l Live) {
 	_ = writeAtomic(filepath.Join(dir, liveFile), data)
 }
 
-// clearLive removes the marker, which is what a clean stop looks like.
-func clearLive(dir string) { _ = os.Remove(filepath.Join(dir, liveFile)) }
+// clearLive removes the marker, which is what a clean stop looks like. A stop
+// request goes with it: it has been answered.
+func clearLive(dir string) {
+	_ = os.Remove(filepath.Join(dir, liveFile))
+	_ = os.Remove(filepath.Join(dir, stopFile))
+}
+
+/*
+stopFile asks whoever is writing a recording to stop it.
+
+A request rather than a signal, because the process holding a recording is not
+always a recorder. It may be "atr remote", recording for the person pressing
+the button in its page, or "atr run --record", in the middle of a test, and
+interrupting either ends a good deal more than the recording. Windows has no
+interrupt to send another process in any case. Whoever owns the recording
+looks for this file and stops only the recording.
+*/
+const stopFile = "recording.stop"
+
+// RequestStop asks whoever is writing recording id to stop it. It returns at
+// once; the recording is stopped when its manifest is on the disk.
+func (s *Store) RequestStop(id string) error {
+	if !ValidID(id) {
+		return fmt.Errorf("not a recording id: %q", id)
+	}
+	stamp := []byte(time.Now().UTC().Format(time.RFC3339) + "\n")
+	return writeAtomic(filepath.Join(s.root, id, stopFile), stamp)
+}
+
+// StopRequested reports whether somebody has asked for this recording to stop.
+// Whoever owns it polls this, as it polls Full.
+func (r *Recorder) StopRequested() bool {
+	_, err := os.Stat(filepath.Join(r.dir, stopFile))
+	return err == nil
+}
 
 // readLive returns the marker of one recording, and whether it is fresh enough
 // to mean that the recording is still running.
