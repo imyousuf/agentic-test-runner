@@ -2,6 +2,8 @@ package remote
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"strings"
 	"time"
 
@@ -20,6 +22,21 @@ things people do together -- and one global would mean whichever attached
 second silently replaced the first.
 */
 const timelineBinding = "__atrTimelineEvent"
+
+// newTimelineBinding names one streamer's binding: timelineBinding and a
+// suffix of its own.
+//
+// One name for every streamer did not work. "atr remote" and "atr record" can
+// both capture from one page, the capture script attaches once per name, and
+// the page holds one function under it: whichever attached last. When that
+// one exited, every click went to a binding nobody listened to, until the page
+// reloaded. A name nobody else holds also leaves page script nothing it can
+// guess, and call, to put a mark of its own on the timeline.
+func newTimelineBinding() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return timelineBinding + "_" + hex.EncodeToString(b)
+}
 
 /*
 startActions puts what a person or an agent did onto the recording's timeline.
@@ -57,7 +74,7 @@ func (s *Streamer) startActions(page *rod.Page, gen int) {
 			cancel()
 		}
 	}()
-	stop, err := p.Expose(timelineBinding, func(payload gson.JSON) (any, error) {
+	stop, err := p.Expose(s.binding, func(payload gson.JSON) (any, error) {
 		if act, ok := timelineAction(payload); ok {
 			s.act(act)
 		}
@@ -73,7 +90,7 @@ func (s *Streamer) startActions(page *rod.Page, gen int) {
 		return
 	}
 
-	script := browser.CaptureScript(timelineBinding, false)
+	script := browser.CaptureScript(s.binding, false)
 	// On every document, so a navigation does not silently end the capture,
 	// and once now, because the current document has already loaded.
 	remove, _ := p.EvalOnNewDocument(script)

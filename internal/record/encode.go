@@ -100,6 +100,9 @@ func EncodeWith(ctx context.Context, s *Store, id string, opts EncodeOptions) (s
 		return "", fmt.Errorf("ffmpeg failed to encode %s: %w\n%s", id, err, msg)
 	}
 	out := filepath.Join(dir, mp4File)
+	// CreateTemp makes the file owner-only; the MP4 is as readable as the
+	// frames beside it.
+	_ = os.Chmod(tmp.Name(), 0o644)
 	if err := os.Rename(tmp.Name(), out); err != nil {
 		return "", fmt.Errorf("failed to put the MP4 in place: %w", err)
 	}

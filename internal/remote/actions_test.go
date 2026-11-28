@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ysmood/gson"
@@ -114,5 +115,18 @@ func TestACharacterTypedWithAltIsTypingNotAKey(t *testing.T) {
 		if !typed && (got.Kind != "key" || got.Detail != combo) {
 			t.Errorf("%q became %+v, want the key", combo, got)
 		}
+	}
+}
+
+// Two streamers on one page each need a binding of their own: the page holds
+// one function per name, and the one that exited first would take every click
+// with it.
+func TestEachStreamerReportsThroughItsOwnBinding(t *testing.T) {
+	a, b := NewStreamer(Options{}), NewStreamer(Options{})
+	if a.binding == b.binding {
+		t.Fatalf("two streamers share the binding %q", a.binding)
+	}
+	if !strings.HasPrefix(a.binding, timelineBinding+"_") {
+		t.Errorf("binding %q does not start with %q", a.binding, timelineBinding)
 	}
 }

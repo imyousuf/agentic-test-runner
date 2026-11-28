@@ -69,6 +69,9 @@ type Streamer struct {
 	// actionStops detach the interaction capture from the page it is on, so
 	// the bindings do not pile up one per tab switch.
 	actionStops []func()
+	// binding is the name the capture script reports through, this
+	// streamer's own (see newTimelineBinding).
+	binding string
 
 	// redactQuery strips the query string from every URL the log keeps.
 	redactQuery bool
@@ -98,7 +101,7 @@ func NewStreamer(opts Options) *Streamer {
 	if opts.FPS <= 0 {
 		opts.FPS = 20
 	}
-	return &Streamer{opts: opts, policy: "follow"}
+	return &Streamer{opts: opts, policy: "follow", binding: newTimelineBinding()}
 }
 
 // AddSink attaches a consumer. Frames go to every sink that is attached when
