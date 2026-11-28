@@ -273,7 +273,10 @@ func (s *Session) Publish(ctx context.Context) {
 			// owns it, so it stops the recording and not this process.
 			if rec != nil && (rec.Full() || rec.StopRequested()) {
 				note := "the recording reached its limit and stopped"
-				if !rec.Full() {
+				switch {
+				case rec.Err() != nil:
+					note = "the recording stopped: " + rec.Err().Error()
+				case !rec.Full():
 					note = "the recording was stopped by \"atr record stop\""
 				}
 				if _, err := s.Stop(); err != nil {

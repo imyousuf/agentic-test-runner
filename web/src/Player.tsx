@@ -96,7 +96,21 @@ export function Player({ id, onBack }: Props) {
     [frames, act, collapsed],
   );
 
-  const total = playAt.length > 0 ? playAt[playAt.length - 1] + IDLE_SHOWN_MS : 0;
+  /**
+   * The recording ends when it stopped, which can be seconds after its last
+   * frame: a still page sends one only on the heartbeat, and the error that
+   * ended the run may come after it. The tail plays at its real length,
+   * unless quiet stretches are being skipped, when it is squeezed like one.
+   */
+  const lastAt = frames.length > 0 ? frames[frames.length - 1].atMs : 0;
+  const endAt = Math.max(
+    lastAt,
+    frames.length > 0 && manifest ? frames[0].atMs + manifest.durationMs : 0,
+    log.length > 0 ? log[log.length - 1].atMs : 0,
+    ...(manifest?.events ?? []).map((ev) => ev.atMs),
+  );
+  const tailMs = skipIdle ? Math.min(endAt - lastAt, IDLE_SHOWN_MS) : endAt - lastAt;
+  const total = playAt.length > 0 ? playAt[playAt.length - 1] + Math.max(IDLE_SHOWN_MS, tailMs) : 0;
 
   /** What happened, placed on the playback clock. */
   const warnMarks = useMemo(() => (showWarnings ? warnings(log) : []), [showWarnings, log]);
@@ -104,7 +118,6 @@ export function Player({ id, onBack }: Props) {
     () => [...(manifest?.events ?? []), ...warnMarks],
     [manifest, warnMarks],
   );
-  const acts = useMemo(() => marks(frames, events, playAt), [frames, events, playAt]);
 
   /** How much real time the current cuts remove. */
   const cutMs = act.spans.reduce(
@@ -184,6 +197,8 @@ export function Player({ id, onBack }: Props) {
     [frames, playAt, gapScale],
   );
 
+  const acts = useMemo(() => marks(events, playPos, total), [events, playPos, total]);
+
   const realMs = realAt(pos);
   /**
    * How much of the log the playhead has reached. A dock that showed the whole
@@ -197,7 +212,13 @@ export function Player({ id, onBack }: Props) {
    * clicking a row seeks to that row and then hides it, which reads as the row
    * having been deleted by the click.
    */
-  const seen = useMemo(() => countUpTo(log, realMs + 1), [log, realMs]);
+  const ended = total > 0 && pos >= total;
+  // At the end, everything: a row in a squeezed tail is never reached by the
+  // clock, and the end of a session is where its last error is.
+  const seen = useMemo(
+    () => (ended ? log.length : countUpTo(log, realMs + 1)),
+    [ended, log, realMs],
+  );
 
   // Decode a window around the playhead, and close what falls outside it.
   // ImageBitmap holds decoded pixels, so an unbounded cache of a long
@@ -336,7 +357,6 @@ export function Player({ id, onBack }: Props) {
    * that is already at the end has nothing to play, and pressing it and getting
    * nothing reads as a broken player.
    */
-  const ended = total > 0 && pos >= total;
 
   const toggle = () => {
     if (ended && !playing) {
@@ -348,6 +368,7 @@ export function Player({ id, onBack }: Props) {
   };
 
   const step = (delta: number) => {
+    if (frames.length === 0) return;
     const i = Math.max(0, Math.min(frames.length - 1, indexAt(posRef.current) + delta));
     seek(playAt[i]);
     setPlaying(false);
@@ -359,7 +380,7 @@ export function Player({ id, onBack }: Props) {
    * reachable as a pair of buttons and as a pair of keys.
    */
   const jump = (delta: number) => {
-    if (acts.length === 0) return;
+    if (acts.length === 0 || frames.length === 0) return;
     // A tolerance, or a jump forward lands on the mark already under the head.
     const here = posRef.current;
     const next =

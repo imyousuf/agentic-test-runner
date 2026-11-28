@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-rod/rod/lib/proto"
+
 	"github.com/imyousuf/agentic-test-runner/internal/record"
 )
 
@@ -144,5 +146,72 @@ func TestTheHubKeepsABacklogForALateViewer(t *testing.T) {
 	}
 	if last := backlog.Rows[len(backlog.Rows)-1].Text; last != fmt.Sprint(3*logRing+49) {
 		t.Errorf("the backlog ends at %q, want the newest line", last)
+	}
+}
+
+func newTestTap() (*tap, *logSink) {
+	s := NewStreamer(Options{})
+	sink := &logSink{}
+	s.AddSink(sink)
+	return &tap{s: s, targetID: "A1", windowAt: time.Now(),
+		pending: map[proto.NetworkRequestID]*pendingReq{}}, sink
+}
+
+// A redirect is a second request under the same id. The step that redirected
+// has to be settled, or the login POST that answered 302 stays pending for
+// good in the log.
+func TestARedirectSettlesTheStepThatRedirected(t *testing.T) {
+	tp, sink := newTestTap()
+	tp.reqSent(&proto.NetworkRequestWillBeSent{RequestID: "r1",
+		Request: &proto.NetworkRequest{Method: "POST", URL: "https://app.test/login"}})
+	tp.reqSent(&proto.NetworkRequestWillBeSent{RequestID: "r1",
+		Request:          &proto.NetworkRequest{Method: "GET", URL: "https://app.test/home"},
+		RedirectResponse: &proto.NetworkResponse{Status: 302}})
+	tp.resReceived(&proto.NetworkResponseReceived{RequestID: "r1", Response: &proto.NetworkResponse{Status: 200}})
+	tp.reqDone(&proto.NetworkLoadingFinished{RequestID: "r1"})
+
+	var res []string
+	for _, r := range sink.rows {
+		if r.T == record.LogRes {
+			res = append(res, fmt.Sprintf("%s %s %d", r.Method, r.URL, r.Status))
+		}
+	}
+	want := []string{"POST https://app.test/login 302", "GET https://app.test/home 200"}
+	if strings.Join(res, "|") != strings.Join(want, "|") {
+		t.Errorf("responses = %q, want %q", res, want)
+	}
+}
+
+// Requests that never settle must not fill the table, or every later response
+// is logged with nothing to say what it was.
+func TestTheOldestUnsettledRequestMakesRoom(t *testing.T) {
+	tp, sink := newTestTap()
+	for i := 0; i < maxPending+10; i++ {
+		tp.reqSent(&proto.NetworkRequestWillBeSent{RequestID: proto.NetworkRequestID(fmt.Sprint("poll", i)),
+			Request: &proto.NetworkRequest{Method: "GET", URL: "https://app.test/poll"}})
+	}
+	// A new rate window, so the lines below are not refused by the cap.
+	tp.windowAt = time.Now().Add(-2 * time.Second)
+	tp.reqSent(&proto.NetworkRequestWillBeSent{RequestID: "late",
+		Request: &proto.NetworkRequest{Method: "GET", URL: "https://app.test/late"}})
+	tp.resReceived(&proto.NetworkResponseReceived{RequestID: "late", Response: &proto.NetworkResponse{Status: 500}})
+	tp.reqDone(&proto.NetworkLoadingFinished{RequestID: "late"})
+
+	if len(tp.pending) > maxPending {
+		t.Errorf("the table holds %d, more than %d", len(tp.pending), maxPending)
+	}
+	last := sink.rows[len(sink.rows)-1]
+	if last.URL != "https://app.test/late" || last.Status != 500 {
+		t.Errorf("the late response was logged as %+v", last)
+	}
+}
+
+// A data: URL is the whole resource on one line.
+func TestALongURLIsClipped(t *testing.T) {
+	tp, sink := newTestTap()
+	tp.reqSent(&proto.NetworkRequestWillBeSent{RequestID: "d",
+		Request: &proto.NetworkRequest{Method: "GET", URL: "data:image/png;base64," + strings.Repeat("A", 1<<20)}})
+	if got := len(sink.rows[len(sink.rows)-1].URL); got > 2048+8 {
+		t.Errorf("a data: URL went into the log at %d bytes", got)
 	}
 }

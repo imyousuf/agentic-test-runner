@@ -208,7 +208,9 @@ ATR live view
 ```
 
 The command never records on its own. It only gives the page the ability to
-start a recording, and to browse the recordings that already exist. See
+start a recording, and to browse the recordings that already exist. A
+recording started from the page stops after 30 minutes or 1 GB, as one from
+`atr record start` does by default, and stops with the server. See
 [`docs/session-recording.md`](./session-recording.md).
 ```
 

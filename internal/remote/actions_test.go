@@ -95,3 +95,24 @@ func TestTheTimelineBindingIsItsOwn(t *testing.T) {
 		t.Fatal("the timeline shares a binding with \"atr browser record\"")
 	}
 }
+
+// AltGr arrives as Ctrl+Alt and macOS's Option as Alt, and both type
+// characters: "@" and "{" on a European keyboard. A mark of those would spell
+// out what was typed, password fields included. A shortcut is still a key.
+func TestACharacterTypedWithAltIsTypingNotAKey(t *testing.T) {
+	for combo, typed := range map[string]bool{
+		"Ctrl+Alt+@": true, "Alt+€": true, "Ctrl+Alt++": true, "Alt+Shift+{": true,
+		"Ctrl+A": false, "Enter": false, "Ctrl+Alt+Delete": false, "Alt+F4": false, "Ctrl++": false,
+	} {
+		got, ok := timelineAction(event(map[string]any{"type": "keypress", "value": combo}))
+		if !ok {
+			t.Fatalf("%q: dropped", combo)
+		}
+		if typed && (got.Kind != "type" || got.Detail != "") {
+			t.Errorf("%q became %+v, want a type mark with no detail", combo, got)
+		}
+		if !typed && (got.Kind != "key" || got.Detail != combo) {
+			t.Errorf("%q became %+v, want the key", combo, got)
+		}
+	}
+}

@@ -40,34 +40,68 @@ func EncodeWith(ctx context.Context, s *Store, id string, opts EncodeOptions) (s
 		return "", err
 	}
 
-	listPath := filepath.Join(dir, "concat.txt")
-	if err := os.WriteFile(listPath, ConcatList(m, opts), 0o644); err != nil {
-		return "", fmt.Errorf("failed to write %s: %w", listPath, err)
+	// Both files under names of their own, and the MP4 renamed into place
+	// only once ffmpeg has finished it. An encode that is cancelled -- the
+	// page that asked for it closes -- leaves a file with no index, and one
+	// written in place would replace a good MP4 with it. Two encodes of one
+	// recording would share both files.
+	list, err := os.CreateTemp(dir, ".concat-*.txt")
+	if err != nil {
+		return "", fmt.Errorf("failed to write the frame list: %w", err)
 	}
-	defer func() { _ = os.Remove(listPath) }()
+	defer func() { _ = os.Remove(list.Name()) }()
+	if _, err := list.Write(ConcatList(m, opts)); err != nil {
+		_ = list.Close()
+		return "", fmt.Errorf("failed to write %s: %w", list.Name(), err)
+	}
+	if err := list.Close(); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".encode-*.mp4")
+	if err != nil {
+		return "", err
+	}
+	_ = tmp.Close()
+	defer func() { _ = os.Remove(tmp.Name()) }()
 
 	w, h := canvasSize(m)
-	out := filepath.Join(dir, mp4File)
 	filter := fmt.Sprintf(
 		"scale=%d:%d:force_original_aspect_ratio=decrease,"+
 			"pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=yuv420p", w, h, w, h)
 
-	cmd := exec.CommandContext(ctx, "ffmpeg",
-		"-hide_banner", "-loglevel", "error", "-y",
-		// Safe mode, the default: every entry is a relative frames/NNNNNN.jpg,
-		// and the demuxer refuses anything else -- an absolute path, "..", a
-		// protocol -- should a manifest ever slip one through.
-		"-f", "concat", "-i", listPath,
-		"-vf", filter,
-		"-fps_mode", "vfr",
-		"-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
-		"-movflags", "+faststart",
-		out)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("ffmpeg failed to encode %s: %w\n%s",
-			id, err, strings.TrimSpace(stderr.String()))
+	run := func(timing ...string) (string, error) {
+		args := []string{
+			"-hide_banner", "-loglevel", "error", "-y",
+			// Safe mode, the default: every entry is a relative
+			// frames/NNNNNN.jpg, and the demuxer refuses anything else -- an
+			// absolute path, "..", a protocol -- should a manifest ever slip
+			// one through.
+			"-f", "concat", "-i", list.Name(),
+			"-vf", filter,
+		}
+		args = append(args, timing...)
+		args = append(args,
+			"-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+			"-movflags", "+faststart",
+			"-f", "mp4", tmp.Name())
+		cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		return strings.TrimSpace(stderr.String()), err
+	}
+	msg, err := run("-fps_mode", "vfr")
+	if err != nil && strings.Contains(msg, "fps_mode") {
+		// ffmpeg before 5.1, which Ubuntu 22.04 and Debian 11 ship, has no
+		// -fps_mode and spells it -vsync.
+		msg, err = run("-vsync", "vfr")
+	}
+	if err != nil {
+		return "", fmt.Errorf("ffmpeg failed to encode %s: %w\n%s", id, err, msg)
+	}
+	out := filepath.Join(dir, mp4File)
+	if err := os.Rename(tmp.Name(), out); err != nil {
+		return "", fmt.Errorf("failed to put the MP4 in place: %w", err)
 	}
 	return out, nil
 }

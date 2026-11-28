@@ -135,8 +135,8 @@ const maxFailKeys = 256
 
 // failMark remembers a failure that is already on the timeline.
 type failMark struct {
-	idx  int   // where the event sits in the event slice
-	last int64 // when it was last seen, on the recording clock
+	idx   int   // where the event sits in the event slice
+	first int64 // when the mark was made, on the recording clock
 }
 
 // failIndex collapses repeated failures into one mark that carries a count.
@@ -164,9 +164,12 @@ func (fx *failIndex) add(events []Event, ev LogEvent) []Event {
 	e.AtMs = ev.AtMs
 	key := e.T + "\x00" + e.URL + "\x00" + e.Reason
 
-	if m := fx.seen[key]; m != nil && ev.AtMs-m.last <= failWindowMs && m.idx < len(events) {
+	// The window runs from the mark's first failure, not its latest. Measured
+	// from the latest it slid along with a failure that repeats faster than
+	// it, and one error a second for an hour was one mark at the start, with
+	// nothing on the bar after it.
+	if m := fx.seen[key]; m != nil && ev.AtMs-m.first <= failWindowMs && m.idx < len(events) {
 		events[m.idx].Count = atLeastOne(events[m.idx].Count) + 1
-		m.last = ev.AtMs
 		return events
 	}
 	if len(fx.seen) >= maxFailKeys {
@@ -174,7 +177,7 @@ func (fx *failIndex) add(events []Event, ev LogEvent) []Event {
 	}
 	e.Count = 1
 	events = append(events, e)
-	fx.seen[key] = &failMark{idx: len(events) - 1, last: ev.AtMs}
+	fx.seen[key] = &failMark{idx: len(events) - 1, first: ev.AtMs}
 	return events
 }
 

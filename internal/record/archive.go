@@ -157,6 +157,17 @@ func Import(s *Store, r io.ReaderAt, size int64, force bool) (ImportResult, erro
 		return out, fmt.Errorf("the archive holds %d entries, more than the %d allowed",
 			len(zr.File), maxImportFiles)
 	}
+	// What the archive says it expands to, refused before anything is
+	// written. extract enforces the real number, since a hostile archive
+	// states it wrongly.
+	var claimed uint64
+	for _, f := range zr.File {
+		claimed += f.UncompressedSize64
+	}
+	if claimed > uint64(maxImportBytes) {
+		return out, fmt.Errorf("the archive expands to %d bytes, past the %d byte limit",
+			claimed, maxImportBytes)
+	}
 
 	id, err := archiveID(zr)
 	if err != nil {
@@ -182,19 +193,24 @@ func Import(s *Store, r io.ReaderAt, size int64, force bool) (ImportResult, erro
 		return out, err
 	}
 
+	// Each destination once. Two entries for one path -- "manifest.json"
+	// and "./manifest.json" -- would have the one checked above replaced by
+	// one nobody checked.
+	seen := map[string]bool{}
 	for _, f := range zr.File {
 		rel, ok := archiveMember(f.Name)
 		if !ok {
 			out.Skipped++
 			continue
 		}
-		n, err := extract(f, filepath.Join(staging, filepath.FromSlash(rel)))
+		if seen[rel] {
+			return out, fmt.Errorf("the archive holds %s twice", rel)
+		}
+		seen[rel] = true
+		n, err := extract(f, filepath.Join(staging, filepath.FromSlash(rel)), maxImportBytes-out.Bytes)
+		out.Bytes += n
 		if err != nil {
 			return out, fmt.Errorf("extracting %s: %w", rel, err)
-		}
-		out.Bytes += n
-		if out.Bytes > maxImportBytes {
-			return out, fmt.Errorf("the archive expands past the %d byte limit", maxImportBytes)
 		}
 		if strings.HasPrefix(rel, framesDir+"/") {
 			out.Frames++
@@ -203,6 +219,11 @@ func Import(s *Store, r io.ReaderAt, size int64, force bool) (ImportResult, erro
 
 	if _, err := os.Stat(filepath.Join(staging, manifestFile)); err != nil {
 		return out, fmt.Errorf("the archive has no %s", manifestFile)
+	}
+	// What landed is what is checked: the same rules as reading any
+	// recording, read from the staged copy.
+	if _, err := loadManifest(staging, id); err != nil {
+		return out, err
 	}
 
 	if force {
@@ -250,7 +271,8 @@ func archiveID(zr *zip.Reader) (string, error) {
 	return "", fmt.Errorf("the archive has no %s", manifestFile)
 }
 
-func extract(f *zip.File, dest string) (int64, error) {
+// extract writes one entry, refusing it once it passes budget bytes.
+func extract(f *zip.File, dest string, budget int64) (int64, error) {
 	rc, err := f.Open()
 	if err != nil {
 		return 0, err
@@ -264,10 +286,14 @@ func extract(f *zip.File, dest string) (int64, error) {
 	defer func() { _ = w.Close() }()
 
 	// Limited rather than trusting the header: a zip states its uncompressed
-	// size, and a hostile one states it wrongly.
-	n, err := io.Copy(w, io.LimitReader(rc, maxImportBytes))
+	// size, and a hostile one states it wrongly. One byte past the budget is
+	// read, so an entry that reaches it is refused rather than cut short.
+	n, err := io.Copy(w, io.LimitReader(rc, budget+1))
 	if err != nil {
 		return n, err
+	}
+	if n > budget {
+		return n, fmt.Errorf("the archive expands past the %d byte limit", maxImportBytes)
 	}
 	return n, w.Close()
 }

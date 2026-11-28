@@ -107,64 +107,92 @@ export function useLiveView() {
 
   useEffect(() => {
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${scheme}://${location.host}/ws`);
-    ws.binaryType = 'arraybuffer';
-    socket.current = ws;
+    const url = `${scheme}://${location.host}/ws`;
 
-    ws.onopen = () => setState((s) => ({ ...s, connected: true, error: '' }));
-    ws.onclose = () => setState((s) => ({ ...s, connected: false, streaming: false }));
+    let closed = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let attempt = 0;
 
-    ws.onmessage = (ev) => {
-      if (typeof ev.data === 'string') {
-        const msg = JSON.parse(ev.data) as ServerMsg;
-        if (msg.t === 'pages') setState((s) => ({ ...s, pages: msg.pages }));
-        if (msg.t === 'status') {
-          setState((s) => ({
-            ...s,
-            streaming: msg.streaming,
-            viewers: msg.viewers,
-            viewOnly: msg.viewOnly ?? s.viewOnly,
-            canRecord: msg.canRecord ?? s.canRecord,
-          }));
+    // The service restarts on failure, an SSH tunnel can blip, and the server
+    // drops a socket that has not answered for a minute -- a laptop asleep. A
+    // dropped socket has to come back on its own, or the tab stays dead, its
+    // record button frozen on the last state it heard, until someone reloads
+    // it by hand.
+    const backoff = () => Math.min(500 * 2 ** attempt++, 10_000);
+
+    const connect = () => {
+      if (closed) return;
+      const ws = new WebSocket(url);
+      ws.binaryType = 'arraybuffer';
+      socket.current = ws;
+
+      ws.onopen = () => {
+        attempt = 0;
+        // The server sends its log backlog to every connection, so what the
+        // last one received would otherwise be listed twice.
+        inbox.current = [];
+        setState((s) => ({ ...s, connected: true, error: '', log: [] }));
+      };
+
+      ws.onclose = () => {
+        setState((s) => ({ ...s, connected: false, streaming: false }));
+        if (!closed) retry = setTimeout(connect, backoff());
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          const msg = JSON.parse(ev.data) as ServerMsg;
+          if (msg.t === 'pages') setState((s) => ({ ...s, pages: msg.pages }));
+          if (msg.t === 'status') {
+            setState((s) => ({
+              ...s,
+              streaming: msg.streaming,
+              viewers: msg.viewers,
+              viewOnly: msg.viewOnly ?? s.viewOnly,
+              canRecord: msg.canRecord ?? s.canRecord,
+            }));
+          }
+          if (msg.t === 'record') {
+            setState((s) => ({
+              ...s,
+              record: {
+                recording: msg.recording,
+                id: msg.id,
+                title: msg.title,
+                elapsedMs: msg.elapsedMs,
+                frames: msg.frames,
+                bytes: msg.bytes,
+                dropped: msg.dropped,
+                note: msg.note ?? '',
+                elsewhere: msg.elsewhere ?? [],
+              },
+            }));
+          }
+          // The rows queue in a ref and land in state on the flush, so a page
+          // that logs in a loop cannot drive the render rate.
+          if (msg.t === 'log') inbox.current.push(...msg.rows);
+          if (msg.t === 'error') setState((s) => ({ ...s, error: msg.message }));
+          return;
         }
-        if (msg.t === 'record') {
-          setState((s) => ({
-            ...s,
-            record: {
-              recording: msg.recording,
-              id: msg.id,
-              title: msg.title,
-              elapsedMs: msg.elapsedMs,
-              frames: msg.frames,
-              bytes: msg.bytes,
-              dropped: msg.dropped,
-              note: msg.note ?? '',
-              elsewhere: msg.elsewhere ?? [],
-            },
-          }));
-        }
-        // The rows queue in a ref and land in state on the flush, so a page
-        // that logs in a loop cannot drive the render rate.
-        if (msg.t === 'log') inbox.current.push(...msg.rows);
-        if (msg.t === 'error') setState((s) => ({ ...s, error: msg.message }));
-        return;
-      }
 
-      const frame = decodeFrame(ev.data as ArrayBuffer);
-      if (!frame) return;
-      header.current = frame.header;
-      counter.current += 1;
+        const frame = decodeFrame(ev.data as ArrayBuffer);
+        if (!frame) return;
+        header.current = frame.header;
+        counter.current += 1;
 
-      // createImageBitmap decodes off the main thread.
-      createImageBitmap(new Blob([frame.jpeg as BufferSource], { type: 'image/jpeg' }))
-        .then((bitmap) => {
-          // Drop the previous undrawn bitmap so memory cannot grow.
-          pending.current?.close();
-          pending.current = bitmap;
-          setState((s) => (s.streaming ? s : { ...s, streaming: true }));
-        })
-        .catch(() => undefined);
+        // createImageBitmap decodes off the main thread.
+        createImageBitmap(new Blob([frame.jpeg as BufferSource], { type: 'image/jpeg' }))
+          .then((bitmap) => {
+            // Drop the previous undrawn bitmap so memory cannot grow.
+            pending.current?.close();
+            pending.current = bitmap;
+            setState((s) => (s.streaming ? s : { ...s, streaming: true }));
+          })
+          .catch(() => undefined);
+      };
     };
+
+    connect();
 
     const meter = setInterval(() => {
       const fps = counter.current;
@@ -183,9 +211,11 @@ export function useLiveView() {
     }, LOG_FLUSH_MS);
 
     return () => {
+      closed = true;
+      if (retry) clearTimeout(retry);
       clearInterval(meter);
       clearInterval(flush);
-      ws.close();
+      socket.current?.close();
       pending.current?.close();
       pending.current = null;
     };

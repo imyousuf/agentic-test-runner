@@ -153,8 +153,7 @@ func Start(store *Store, so StartOptions) (*Recorder, error) {
 	}
 
 	now := time.Now()
-	id := NewID(now, so.Title)
-	dir, err := store.Create(id)
+	id, dir, err := store.CreateNew(now, so.Title)
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +291,13 @@ func (r *Recorder) Status() Status {
 	}
 }
 
+// Err is what ended the capture, when it was not a limit: a write that failed.
+func (r *Recorder) Err() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.err
+}
+
 // Full reports whether a limit ended the capture. The caller polls this so it
 // can stop the recording and tell the person why.
 func (r *Recorder) Full() bool {
@@ -395,10 +401,16 @@ func (r *Recorder) store1(j job) {
 		rec, err = w.share(seq, atMs, r.lastRec.File, width, height, j.img.TargetID, score)
 	}
 	if err != nil {
+		// A failed write ends the capture. It is usually a full disk, and
+		// carrying on looks like a recording that runs while its frame count
+		// freezes -- and once the marker cannot be written either, like one
+		// that died. Whoever owns it stops it, as for a limit, and says why.
+		r.lastRec = FrameRecord{} // the next frame, if any, owns its file
 		r.mu.Lock()
 		if r.err == nil {
 			r.err = err
 		}
+		r.full = true
 		r.mu.Unlock()
 		return
 	}
@@ -493,6 +505,10 @@ func (r *Recorder) finish() (*Manifest, error) {
 	// origin, not the moment the recording started.
 	origin := r.frames[0].AtMs
 	last := r.frames[len(r.frames)-1].AtMs
+	// The recording lasts until it stopped, not until its last frame: a still
+	// page sends frames only on the heartbeat, and the last of them can be
+	// seconds before the stop -- with an error logged after it.
+	end := max(last, time.Since(r.started).Milliseconds())
 
 	m := &Manifest{
 		Version:    Version,
@@ -500,7 +516,7 @@ func (r *Recorder) finish() (*Manifest, error) {
 		Title:      r.title,
 		StartedAt:  r.started.Add(time.Duration(origin) * time.Millisecond),
 		StoppedAt:  time.Now(),
-		DurationMs: last - origin,
+		DurationMs: end - origin,
 		Browser:    r.browser,
 		Options:    r.opts,
 		Dropped:    r.dropped,

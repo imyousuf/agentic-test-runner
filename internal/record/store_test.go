@@ -1,8 +1,10 @@
 package record
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -242,5 +244,95 @@ func TestListMarksARecordingWithNoManifestAsPartial(t *testing.T) {
 	}
 	if list[0].Frames != 1 {
 		t.Errorf("frames = %d, want 1", list[0].Frames)
+	}
+}
+
+// Two recordings with one title in one second -- a script that starts and
+// stops in a loop -- used to share a directory, and the second wrote over the
+// first.
+func TestTwoRecordingsInOneSecondGetTwoDirectories(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local)
+	seen := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		id, dir, err := s.CreateNew(now, "Same title")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen[id] {
+			t.Fatalf("%s handed out twice", id)
+		}
+		seen[id] = true
+		if !ValidID(id) {
+			t.Errorf("%q is not a valid id", id)
+		}
+		if _, err := os.Stat(filepath.Join(dir, framesDir)); err != nil {
+			t.Error(err)
+		}
+	}
+	// A title as long as an id allows still leaves room for the suffix.
+	long := strings.Repeat("x", 80)
+	a, _, err := s.CreateNew(now, long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := s.CreateNew(now, long)
+	if err != nil {
+		t.Fatalf("the second long title: %v", err)
+	}
+	if a == b || !ValidID(b) {
+		t.Errorf("long titles gave %q and %q", a, b)
+	}
+}
+
+// A manifest that names another recording would list as that one, and a
+// rename of this one would then write over it.
+func TestLoadRefusesAManifestForAnotherRecording(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.Create("20260101-000000-innocent"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(Manifest{Version: 2, ID: "20260101-000000-victim"})
+	if err := os.WriteFile(filepath.Join(s.Root(), "20260101-000000-innocent", manifestFile), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Load("20260101-000000-innocent"); err == nil {
+		t.Error("Load accepted a manifest that claims another id")
+	}
+	if err := s.Rename("20260101-000000-innocent", "x"); err == nil {
+		t.Error("Rename went ahead")
+	}
+}
+
+// A crash leaves the live marker, which knows the title and the start; a
+// repaired recording keeps both.
+func TestRepairKeepsTheTitleTheMarkerKnows(t *testing.T) {
+	s := newTestStore(t)
+	started := time.Now().Add(-time.Minute).Truncate(time.Second)
+	id, dir, err := s.CreateNew(started, "Checkout flow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := newWriter(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.write(1, 0, []byte("x"), 320, 240, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.close(); err != nil {
+		t.Fatal(err)
+	}
+	writeLive(dir, Live{ID: id, Title: "Checkout flow", StartedAt: started})
+
+	m, err := s.Repair(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Title != "Checkout flow" {
+		t.Errorf("repaired title = %q", m.Title)
+	}
+	if !m.StartedAt.Equal(started) {
+		t.Errorf("repaired start = %v, want %v", m.StartedAt, started)
 	}
 }

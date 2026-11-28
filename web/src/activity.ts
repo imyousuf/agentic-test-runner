@@ -206,13 +206,19 @@ export function isFailure(kind: EventKind): boolean {
  * everything after the first cut, so a mark has to travel with the frame it
  * belongs to.
  */
-export function marks(frames: FrameRecord[], events: RecEvent[], playAt: number[]): Mark[] {
-  if (frames.length === 0 || events.length === 0) return [];
-  const total = playAt[playAt.length - 1] || 1;
+export function marks(
+  events: RecEvent[],
+  place: (atMs: number) => number,
+  total: number,
+): Mark[] {
+  if (events.length === 0 || total <= 0) return [];
   const gap = total * CLUSTER_SHARE;
 
+  // Placed where the event happened, not on the frame before it. A still page
+  // sends a frame every few seconds, and a mark snapped back to one seeks to a
+  // moment before its own event -- whose row the dock then hides.
   const placed = events
-    .map((ev) => ({ ev, at: playAt[frameAt(frames, ev.atMs)] ?? 0 }))
+    .map((ev) => ({ ev, at: Math.min(place(ev.atMs), total) }))
     .sort((a, b) => a.at - b.at);
 
   const out: Mark[] = [];

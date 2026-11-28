@@ -7,7 +7,12 @@
 # Binary name
 BINARY_NAME=atr
 # Version information (all overridable by CI)
-VERSION?=$(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+#
+# A version that is not a tag -- a fork, or a clone without the "dev" tag --
+# is a bare hash, which the updater would read as a stable release and replace
+# with the latest one. So it is marked as a development build.
+VERSION?=$(shell v=$$(git describe --tags --always --dirty 2>/dev/null) || v=; \
+	case "$$v" in (v[0-9]*|dev*) echo "$$v";; ("") echo dev;; (*) echo "dev-$$v";; esac)
 COMMIT?=$(shell git rev-parse HEAD 2>/dev/null || echo "unknown")
 BUILD_DATE?=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 # Build directory
@@ -32,10 +37,9 @@ LDFLAGS=-ldflags "-s -w \
 	-X $(CLI_PKG).Commit=$(COMMIT) \
 	-X $(CLI_PKG).BuildDate=$(BUILD_DATE)"
 
-# bin/ as an order-only prerequisite: plain mkdir works under both sh and
-# cmd.exe, unlike "mkdir -p". Only "web", "build" and the targets they depend on
-# are cmd.exe-safe -- the cross-compile targets below use POSIX shell (mkdir -p,
-# tar, zip) and are meant for a Unix host.
+# bin/ as an order-only prerequisite. The Makefile needs a POSIX shell (on
+# Windows, the sh of Git for Windows, which CI and the release run it under):
+# the version stamping above, and the cross-compile targets below, use one.
 $(BUILD_DIR):
 	mkdir $(BUILD_DIR)
 
@@ -44,10 +48,12 @@ all: build
 
 ## web: Build the live view web application into web/dist (needs Node 22+)
 ##      web/dist is committed: run this after changing web/src, and commit it.
+#
+# npm ci every time, not only when node_modules is missing: after a change to
+# package-lock.json a build from the old modules differs from CI's, and the
+# web-assets check fails for no visible reason.
 web:
-ifeq ($(wildcard web/node_modules),)
 	cd web && npm ci --no-audit --no-fund
-endif
 	cd web && npm run build
 
 # web/dist is committed, so //go:embed is satisfied on a fresh clone with no
@@ -117,7 +123,7 @@ build-all: build-linux-amd64 build-linux-arm64 build-darwin-amd64 build-darwin-a
 ## clean: Clean build artifacts
 clean:
 	$(GOCLEAN)
-	rm -rf $(BUILD_DIR) web/dist
+	rm -rf $(BUILD_DIR)
 
 ## test: Run tests
 test: web/dist/index.html

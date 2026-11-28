@@ -650,7 +650,7 @@ the last entry, and without the repeat the final frame never appears.
 
 ```
 ffmpeg -hide_banner -loglevel error \
-  -f concat -safe 0 -i concat.txt \
+  -f concat -i concat.txt \
   -vf "scale=W:H:force_original_aspect_ratio=decrease,\
 pad=W:H:(ow-iw)/2:(oh-ih)/2,format=yuv420p" \
   -fps_mode vfr -c:v libx264 -preset veryfast -crf 28 \
@@ -720,8 +720,9 @@ A real test sits between the two, and much nearer the bottom.
 The worst case is therefore about 200 MB for the default 30 minute limit.
 
 - `--max-duration` and `--max-size` stop the recording.
-- `--keep-last 60s` runs a ring: the writer deletes frames older than the window and
-  rewrites the head of `frames.jsonl`. Use it in CI, where only the seconds before a
+- `--keep-last 60s` runs a ring: the writer deletes frames older than the window, and the
+  manifest names only the frames kept. `frames.jsonl` keeps every line, about 120 bytes a
+  frame, as the record a repair works from. Use it in CI, where only the seconds before a
   failure matter.
 - `--keep-last` and `--max-size` are exclusive. The ring already bounds the size.
 
@@ -818,7 +819,7 @@ Go:
 - Unit: frame timestamps convert to `atMs` correctly.
 - Unit: `concat.txt` repeats the last file and omits its duration.
 - Unit: `W` and `H` round up to an even number.
-- Unit: the ring deletes by age and rewrites the head of `frames.jsonl`.
+- Unit: the ring deletes by age, and never a file a kept frame still points at.
 - Unit: the sink returns immediately when the channel is full, and counts the drop.
 - Unit: the id and frame-name patterns reject `..`, an absolute path, and a symlink.
 - Unit: `repair` rebuilds a manifest from a truncated `frames.jsonl`.

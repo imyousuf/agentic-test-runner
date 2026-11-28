@@ -211,17 +211,56 @@ func (t *tap) reqSent(e *proto.NetworkRequestWillBeSent) {
 	if e.Request == nil {
 		return
 	}
-	url := t.scrub(e.Request.URL)
-	if len(t.pending) < maxPending {
-		t.pending[e.RequestID] = &pendingReq{
-			method: e.Request.Method, url: url,
-			kind: string(e.Type), start: time.Now(),
-		}
+	// A redirect arrives as another request under the same id, carrying the
+	// response that redirected it. That step is settled here, or the login
+	// POST that answered 302 would stay pending in the log for good.
+	if p := t.pending[e.RequestID]; p != nil && e.RedirectResponse != nil {
+		t.put(record.LogEvent{
+			T: record.LogRes, TS: nowMs(), ReqID: string(e.RequestID),
+			Method: p.method, URL: p.url, Kind: p.kind,
+			Status: e.RedirectResponse.Status,
+			DurMs:  time.Since(p.start).Milliseconds(),
+		})
+		delete(t.pending, e.RequestID)
+	}
+	url := t.scrub(clipURL(e.Request.URL))
+	if len(t.pending) >= maxPending {
+		// Requests that never settle -- a long poll, a stream -- would fill
+		// the table, and every later response would then be logged with no
+		// method, URL or status, and no failure mark. The oldest goes.
+		t.evictOldest()
+	}
+	t.pending[e.RequestID] = &pendingReq{
+		method: e.Request.Method, url: url,
+		kind: string(e.Type), start: time.Now(),
 	}
 	t.put(record.LogEvent{
 		T: record.LogReq, TS: nowMs(), ReqID: string(e.RequestID),
 		Method: e.Request.Method, URL: url, Kind: string(e.Type),
 	})
+}
+
+// evictOldest drops the request that has waited longest.
+func (t *tap) evictOldest() {
+	var oldest proto.NetworkRequestID
+	var at time.Time
+	for id, p := range t.pending {
+		if oldest == "" || p.start.Before(at) {
+			oldest, at = id, p.start
+		}
+	}
+	delete(t.pending, oldest)
+}
+
+// clipURL keeps a URL to a size a log line can carry. A data: URL holds the
+// whole resource, megabytes on one line, and a few of them would fill the
+// journal's cap and end the log for the rest of the session.
+func clipURL(u string) string {
+	const maxURL = 2048
+	if len(u) <= maxURL {
+		return u
+	}
+	return clip(u, maxURL)
 }
 
 // resReceived only remembers the status. The line goes out when the request
@@ -334,7 +373,7 @@ func redactURL(u string) string {
 // urlInText finds an http URL inside a message. It stops at whitespace and at
 // the quote characters a message wraps a URL in, so the closing quote of
 // "Connecting to 'https://host/p?q'" is not read as part of the query.
-var urlInText = regexp.MustCompile(`https?://[^\s'"<>` + "`" + `]+`)
+var urlInText = regexp.MustCompile(`(?:https?|wss?)://[^\s'"<>` + "`" + `]+`)
 
 // scrubText takes the query string off every URL in a message.
 func (t *tap) scrubText(s string) string {

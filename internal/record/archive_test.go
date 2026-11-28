@@ -328,3 +328,31 @@ func TestImportWillNotReplaceARecordingThatIsRunning(t *testing.T) {
 		t.Errorf("the running recording lost its marker: %v", err)
 	}
 }
+
+// Two entries for one path: the first is the one that was checked, and the
+// second the one that would land.
+func TestImportRefusesTwoEntriesForOnePath(t *testing.T) {
+	good, _ := json.Marshal(Manifest{Version: 2, ID: "20260101-120000-innocent",
+		Frames: []FrameRecord{{Seq: 1, File: "000001.jpg"}}})
+	evil, _ := json.Marshal(Manifest{Version: 2, ID: "20260101-120000-victim",
+		Frames: []FrameRecord{{Seq: 1, File: "000001.jpg"}}})
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range []struct{ name, body string }{
+		{manifestFile, string(good)}, {"./" + manifestFile, string(evil)},
+		{framesDir + "/000001.jpg", "jpeg"},
+	} {
+		w, _ := zw.Create(e.name)
+		_, _ = w.Write([]byte(e.body))
+	}
+	_ = zw.Close()
+
+	dst, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Import(dst, bytes.NewReader(buf.Bytes()), int64(buf.Len()), false); err == nil {
+		m, _ := dst.Load("20260101-120000-innocent")
+		t.Fatalf("imported an archive with two manifests; it reads as %+v", m)
+	}
+}

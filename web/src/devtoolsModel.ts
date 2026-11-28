@@ -272,7 +272,15 @@ export function parse(text: string): LogEvent[] {
       // A half written last line is what an interrupted recording leaves.
     }
   }
-  return out;
+  // In time order, which countUpTo's search needs. The journal is in the
+  // order lines arrived: a console line carries the renderer's own stamp and
+  // a request the moment it was seen, so the two interleave a little out of
+  // order -- and an imported journal may be in any order at all. Stable, so
+  // rows with one stamp keep the order they were written in.
+  return out
+    .map((ev, i) => ({ ev, i }))
+    .sort((a, b) => a.ev.atMs - b.ev.atMs || a.i - b.i)
+    .map((x) => x.ev);
 }
 
 /**

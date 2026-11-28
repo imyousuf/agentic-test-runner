@@ -106,7 +106,12 @@ Examples:
 			if storeErr != nil {
 				fmt.Fprintf(os.Stderr, "Recording is unavailable: %v\n", storeErr)
 			} else {
-				session = remote.NewSession(store, streamer, record.Limits{}, false)
+				// The same limits "atr record start" has by default. A button
+				// pressed and forgotten would otherwise record until the disk
+				// was full.
+				session = remote.NewSession(store, streamer, record.Limits{
+					MaxDuration: 30 * time.Minute, MaxSize: 1 << 30,
+				}, false)
 				session.SetChangeOptions(changeOptions(cmd))
 				server = server.WithSession(session)
 				go session.Publish(ctx)

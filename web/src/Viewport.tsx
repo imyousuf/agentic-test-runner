@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
 import { FrameCanvas } from './FrameCanvas';
 import { modifiers, type FrameHeader } from './protocol';
 
@@ -38,29 +38,6 @@ export function Viewport({ takeFrame, header, send, disabled }: Props) {
   // the held set forwarded on every move.
   const held = useRef(0);
 
-  // Draw the newest frame once per animation frame. Older frames are skipped.
-  useEffect(() => {
-    let running = true;
-    const draw = () => {
-      if (!running) return;
-      const canvas = canvasRef.current;
-      const bitmap = takeFrame();
-      if (canvas && bitmap) {
-        if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-          canvas.width = bitmap.width;
-          canvas.height = bitmap.height;
-        }
-        const ctx = canvas.getContext('2d');
-        ctx?.drawImage(bitmap, 0, 0);
-        bitmap.close();
-      }
-      requestAnimationFrame(draw);
-    };
-    requestAnimationFrame(draw);
-    return () => {
-      running = false;
-    };
-  }, [takeFrame]);
 
   /**
    * Convert a position on the canvas to a page coordinate. The canvas is

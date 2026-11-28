@@ -22,7 +22,11 @@ import (
 var idPattern = regexp.MustCompile(`^\d{8}-\d{6}(-[a-z0-9-]{1,40})?$`)
 
 // framePattern is the only shape a frame file name may take.
-var framePattern = regexp.MustCompile(`^\d{6}\.jpg$`)
+//
+// Six digits or more: the writer pads to six, and a long recording numbers
+// past 999999. A name that stopped matching there would stop being served,
+// exported or deleted, and the size limits would stop bounding the disk.
+var framePattern = regexp.MustCompile(`^\d{6,9}\.jpg$`)
 
 // ValidID reports whether an id is safe to join to the recordings root.
 func ValidID(id string) bool { return idPattern.MatchString(id) }
@@ -109,7 +113,59 @@ func Slug(title string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// Create makes the directory for a new recording and returns its path.
+// CreateNew makes the directory of a recording that starts now and returns its
+// id and path.
+//
+// The id is the second it started and the title, so two recordings with one
+// title in one second -- a script that starts and stops in a loop, or two
+// browsers recorded at once -- would get the same one. The directory is made
+// with Mkdir, which fails when it exists, and a later one takes a suffix: the
+// second would otherwise write over the first's frames and journals.
+func (s *Store) CreateNew(now time.Time, title string) (string, string, error) {
+	if err := os.MkdirAll(s.root, 0o755); err != nil {
+		return "", "", fmt.Errorf("failed to create %s: %w", s.root, err)
+	}
+	stamp, slug := now.Format("20060102-150405"), Slug(title)
+	for n := 1; n <= 100; n++ {
+		id := stamp
+		suffix := ""
+		if n > 1 {
+			suffix = fmt.Sprintf("-%d", n)
+		}
+		if s := strings.Trim(truncate(slug, 40-len(suffix)), "-"); s != "" {
+			id += "-" + s
+		}
+		if suffix != "" {
+			id += suffix
+		}
+		if !ValidID(id) {
+			return "", "", fmt.Errorf("%q is not a recording id", id)
+		}
+		dir := filepath.Join(s.root, id)
+		err := os.Mkdir(dir, 0o755)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", "", fmt.Errorf("failed to create %s: %w", dir, err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, framesDir), 0o755); err != nil {
+			return "", "", fmt.Errorf("failed to create %s: %w", dir, err)
+		}
+		return id, dir, nil
+	}
+	return "", "", fmt.Errorf("a hundred recordings called %q started in the same second", title)
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+// Create makes the directory for a recording with this id, reusing it if it
+// exists, and returns its path. A new recording takes CreateNew instead.
 func (s *Store) Create(id string) (string, error) {
 	dir, err := s.Dir(id)
 	if err != nil {
@@ -182,7 +238,7 @@ func (s *Store) summary(id string) (Summary, error) {
 		ID: id, Frames: len(frames), HasMP4: mp4Err == nil,
 		Partial: !running, Live: running, Source: live.Source,
 	}
-	if t, terr := time.Parse("20060102-150405", id[:15]); terr == nil {
+	if t, terr := time.ParseInLocation("20060102-150405", id[:15], time.Local); terr == nil {
 		sum.StartedAt = t
 	}
 	if n := len(frames); n > 0 {
@@ -202,7 +258,18 @@ func (s *Store) Load(id string) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(dir, manifestFile))
+	return loadManifest(dir, id)
+}
+
+// loadManifest reads the manifest in dir, which must be recording id's.
+func loadManifest(dir, id string) (*Manifest, error) {
+	path := filepath.Join(dir, manifestFile)
+	if st, err := os.Stat(path); err == nil && st.Size() > maxManifestBytes {
+		// The library reads every manifest on every listing, and an imported
+		// one is somebody else's.
+		return nil, fmt.Errorf("the manifest of %s is %d bytes, more than a recording writes", id, st.Size())
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the manifest of %s: %w", id, err)
 	}
@@ -210,11 +277,21 @@ func (s *Store) Load(id string) (*Manifest, error) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("the manifest of %s is not valid JSON: %w", id, err)
 	}
+	// A manifest that names another recording would list as that one, and a
+	// rename of this one would then write over it.
+	if m.ID != id {
+		return nil, fmt.Errorf("the manifest in %s claims to be %q", id, m.ID)
+	}
 	if err := m.checkFrames(); err != nil {
 		return nil, fmt.Errorf("the manifest of %s %w", id, err)
 	}
 	return &m, nil
 }
+
+// maxManifestBytes caps a manifest. An hour at ten frames a second writes a
+// few megabytes; this leaves room for a long recording and none for one built
+// to exhaust the memory of whoever lists the library.
+const maxManifestBytes = 64 << 20
 
 /*
 checkFrames refuses a manifest that names a frame file it could not have
@@ -309,9 +386,16 @@ func (s *Store) Repair(id string) (*Manifest, error) {
 		return nil, fmt.Errorf("%s lists frames, but none of them is on disk", id)
 	}
 
+	// The id was stamped from the local clock, so it is read back in local
+	// time. The marker, which a crash leaves behind, knows better still: the
+	// exact start, and the title the recording was given.
 	started := time.Time{}
-	if t, terr := time.Parse("20060102-150405", id[:15]); terr == nil {
+	if t, terr := time.ParseInLocation("20060102-150405", id[:15], time.Local); terr == nil {
 		started = t
+	}
+	live, _ := readLive(dir)
+	if !live.StartedAt.IsZero() {
+		started = live.StartedAt
 	}
 	// Frames may share a file, so the number of files is not the number of
 	// frames.
@@ -323,6 +407,7 @@ func (s *Store) Repair(id string) (*Manifest, error) {
 	m := &Manifest{
 		Version:    Version,
 		ID:         id,
+		Title:      live.Title,
 		StartedAt:  started,
 		StoppedAt:  started.Add(time.Duration(kept[len(kept)-1].AtMs) * time.Millisecond),
 		DurationMs: kept[len(kept)-1].AtMs,

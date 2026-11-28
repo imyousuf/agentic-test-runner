@@ -121,6 +121,28 @@ func (s *Streamer) stopActions() {
 	}
 }
 
+// typedWithAlt reports whether a key combination is a character typed with
+// AltGr or Option, rather than a shortcut: Alt is held, and the key is one
+// character rather than a named key such as Enter or F5.
+func typedWithAlt(combo string) bool {
+	// The key itself may be "+", as in "Ctrl+Alt++".
+	mods, key := "", combo
+	if strings.HasSuffix(combo, "++") {
+		mods, key = combo[:len(combo)-2], "+"
+	} else if i := strings.LastIndex(combo, "+"); i >= 0 {
+		mods, key = combo[:i], combo[i+1:]
+	}
+	if len([]rune(key)) != 1 {
+		return false
+	}
+	for _, mod := range strings.Split(mods, "+") {
+		if mod == "Alt" {
+			return true
+		}
+	}
+	return false
+}
+
 /*
 timelineAction turns one captured DOM event into a mark, or drops it.
 
@@ -136,8 +158,15 @@ func timelineAction(payload gson.JSON) (Action, bool) {
 	case "keypress":
 		// A named combination, such as Ctrl+A or Enter. Not a character: the
 		// script only reports a keypress when a modifier or a named key is
-		// involved, so this cannot spell out what was typed.
-		return Action{Kind: "key", Detail: payload.Get("value").Str()}, true
+		// involved, so this cannot spell out what was typed -- except where
+		// typing itself takes a modifier. AltGr arrives as Ctrl+Alt, and
+		// macOS's Option as Alt, and with them "@", "{" or "€" on a European
+		// keyboard, into a password field as readily as anywhere.
+		value := payload.Get("value").Str()
+		if typedWithAlt(value) {
+			return Action{Kind: "type"}, true
+		}
+		return Action{Kind: "key", Detail: value}, true
 
 	case "fill", "select_option":
 		// No detail, on purpose. The value is what somebody typed or chose,
