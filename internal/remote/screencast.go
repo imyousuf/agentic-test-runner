@@ -333,6 +333,10 @@ func (s *Streamer) Select(id string) error {
 // streamMu, and with it every tab switch, or the watchdog.
 const cdpTimeout = 5 * time.Second
 
+// navigateTimeout bounds opening a URL, which waits for the server to answer:
+// longer than cdpTimeout, since a slow backend is not a wedged renderer.
+const navigateTimeout = 30 * time.Second
+
 // visibilityTimeout bounds asking one tab whether it is in front. It is asked
 // of every tab in turn, so one wedged tab must not cost the whole budget.
 const visibilityTimeout = 2 * time.Second
@@ -366,7 +370,7 @@ func (s *Streamer) NewPage(url string) error {
 		return fmt.Errorf("not attached")
 	}
 
-	page, err := browser.Page(proto.TargetCreateTarget{URL: url})
+	page, err := browser.Timeout(navigateTimeout).Page(proto.TargetCreateTarget{URL: url})
 	if err != nil {
 		return fmt.Errorf("failed to open a tab: %w", err)
 	}
@@ -439,7 +443,13 @@ func (s *Streamer) ClosePage(id string) error {
 	if streamed {
 		s.stop()
 	}
-	if err := target.Close(); err != nil {
+	// Target.closeTarget, not rod's Page.Close. That one waits for the tab to
+	// be destroyed while holding rod's lock on the target list, and a page
+	// with a beforeunload handler first asks whether to leave -- a dialog the
+	// viewer cannot see, let alone answer -- so every Pages() call behind it,
+	// the tab poll and each new viewer's handshake included, waited for good.
+	// The viewer pressed the cross; the prompt is skipped.
+	if _, err := (proto.TargetCloseTarget{TargetID: target.TargetID}).Call(browser.Timeout(cdpTimeout)); err != nil {
 		// The stream is already down, so put it back on something rather than
 		// leaving the viewer with no frames after a failed close.
 		if streamed {
@@ -643,7 +653,15 @@ func (s *Streamer) stop() {
 	// The capture's bindings are removed while the page can still be asked to.
 	s.stopActions()
 	if page != nil {
-		_ = proto.PageStopScreencast{}.Call(page.Timeout(cdpTimeout))
+		bounded := page.Timeout(cdpTimeout)
+		_ = proto.PageStopScreencast{}.Call(bounded)
+		// And the domains the tap enabled are turned off. With Runtime left
+		// on, Chrome puts a removed binding back into every new document of
+		// the tab, one more for each visit, and the tab keeps sending this
+		// session its console and network traffic for nobody.
+		_ = proto.RuntimeDisable{}.Call(bounded)
+		_ = proto.NetworkDisable{}.Call(bounded)
+		_ = proto.LogDisable{}.Call(bounded)
 	}
 	if cancel != nil {
 		cancel()
@@ -858,7 +876,7 @@ func (s *Streamer) Navigate(url string) error {
 	if page == nil {
 		return fmt.Errorf("no page is selected")
 	}
-	if err := page.Navigate(url); err != nil {
+	if err := page.Timeout(navigateTimeout).Navigate(url); err != nil {
 		return fmt.Errorf("failed to navigate: %w", err)
 	}
 	s.publishPages()

@@ -580,6 +580,7 @@ watches.
 | `--change-threshold <f>` | `0.002` | Activity score the player treats as movement, 0 to 1 |
 | `--keep-every <d>` | `2s` | Write a frame of its own at least this often, even on a still page |
 | `--keep-all` | `false` | Write every frame to its own file |
+| `--allow-host <name>` | none | A host name it answers to besides localhost and an address, such as a proxy's public name; repeatable |
 
 **Security:** nothing authenticates, so a viewer gets full control of that browser and
 its cookies. The default bind is loopback only, the server answers only to `localhost` or
@@ -612,6 +613,7 @@ atr remote setup --uninstall     # remove the service
 | `--port <n>` | `7788` | HTTP port for the service |
 | `--bind <addr>` | `127.0.0.1` | Listen address for the service |
 | `--fps <n>` | `20` | Target frame rate |
+| `--allow-host <name>` | none | Host names to write into the service; repeatable |
 | `--check` | `false` | Report the state and change nothing |
 | `--uninstall` | `false` | Remove the service |
 

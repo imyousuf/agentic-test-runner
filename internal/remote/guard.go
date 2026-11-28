@@ -32,12 +32,12 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 
-		if !hostAllowed(r.Host) {
-			http.Error(w, "this live view answers only to localhost or an IP address, "+
-				"not to "+r.Host, http.StatusForbidden)
+		if !hostAllowed(r.Host) && !s.hostListed(r.Host) {
+			http.Error(w, "this live view answers only to localhost, an IP address, or a "+
+				"name given with --allow-host, not to "+r.Host, http.StatusForbidden)
 			return
 		}
-		if crossSite(r) && !openingThePage(r) {
+		if s.crossSite(r) && !openingThePage(r) {
 			http.Error(w, "refused a request from another site", http.StatusForbidden)
 			return
 		}
@@ -52,11 +52,7 @@ func hostAllowed(hostport string) bool {
 	if hostport == "" {
 		return true // HTTP/1.0, which no browser speaks
 	}
-	host := hostport
-	if h, _, err := net.SplitHostPort(hostport); err == nil {
-		host = h
-	}
-	host = strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	host := hostOnly(hostport)
 	if net.ParseIP(host) != nil {
 		return true
 	}
@@ -70,12 +66,12 @@ func hostAllowed(hostport string) bool {
 // "same-site" is refused as well: it is another port on this host, which is
 // any development server -- including the application the agent is testing,
 // in the very browser this would hand it.
-func crossSite(r *http.Request) bool {
+func (s *Server) crossSite(r *http.Request) bool {
 	switch r.Header.Get("Sec-Fetch-Site") {
 	case "same-origin", "none":
 		return false
 	case "":
-		return r.Header.Get("Origin") != "" && !originAllowed(r)
+		return r.Header.Get("Origin") != "" && !s.originAllowed(r)
 	}
 	return true
 }
@@ -97,7 +93,11 @@ func openingThePage(r *http.Request) bool {
 // Same-origin rather than "any loopback page": another port on this host is
 // another application. It also lets a view reached by its LAN address, under
 // --bind 0.0.0.0, open its own socket.
-func originAllowed(r *http.Request) bool {
+//
+// Behind a proxy the page is the proxy's, at a name given with --allow-host,
+// while the request may name 127.0.0.1 -- nginx sends the upstream's address
+// by default -- so an Origin on a listed name is the live view's own too.
+func (s *Server) originAllowed(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return true
@@ -106,5 +106,36 @@ func originAllowed(r *http.Request) bool {
 	if err != nil || u.Host == "" {
 		return false // includes "null", from a sandboxed frame or a file
 	}
-	return strings.EqualFold(u.Host, r.Host)
+	return strings.EqualFold(u.Host, r.Host) || s.hostListed(u.Host)
+}
+
+/*
+AllowHosts names the hosts, besides localhost and an address, that the live
+view answers to: the public name of a reverse proxy in front of it, or a LAN
+name. Every name listed is one a page on it may drive the browser from, so it
+is a name the person running this controls -- never a wildcard.
+*/
+func (s *Server) AllowHosts(hosts []string) *Server {
+	s.allowed = map[string]bool{}
+	for _, h := range hosts {
+		if h = hostOnly(h); h != "" {
+			s.allowed[h] = true
+		}
+	}
+	return s
+}
+
+// hostListed reports whether a Host or Origin host names one of AllowHosts.
+func (s *Server) hostListed(hostport string) bool {
+	return s.allowed[hostOnly(hostport)]
+}
+
+// hostOnly lowercases a host and drops its port, its brackets and a trailing
+// dot.
+func hostOnly(hostport string) string {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	return strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
 }

@@ -142,3 +142,34 @@ func TestTheTabRoutesTakeOnlyAPOST(t *testing.T) {
 		}
 	}
 }
+
+// Behind a proxy the page is at the proxy's name. Caddy and Traefik pass that
+// name on as the Host; nginx by default sends the upstream's address and
+// leaves the Origin the public one. Both work once the name is allowed, and
+// nothing else does.
+func TestAnAllowedHostIsTheLiveViewsOwn(t *testing.T) {
+	s := testServer(t, false).AllowHosts([]string{"Live.Example.com"})
+
+	passed := localRequest(http.MethodGet, "/", nil)
+	passed.Host = "live.example.com"
+	if code := serve(t, s, passed); code != http.StatusOK {
+		t.Errorf("GET / with the allowed Host = %d, want 200", code)
+	}
+
+	nginx := localRequest(http.MethodGet, "/ws", nil)
+	nginx.Header.Set("Origin", "https://live.example.com")
+	if !s.checkOrigin(nginx) {
+		t.Error("the socket refused the proxy's page behind a Host-rewriting proxy")
+	}
+
+	other := localRequest(http.MethodGet, "/", nil)
+	other.Host = "evil.example"
+	if code := serve(t, s, other); code != http.StatusForbidden {
+		t.Errorf("GET / with an unlisted Host = %d, want 403", code)
+	}
+	foreign := localRequest(http.MethodPost, "/api/navigate?url=https://example.com", nil)
+	foreign.Header.Set("Origin", "https://evil.example")
+	if code := serve(t, s, foreign); code != http.StatusForbidden {
+		t.Errorf("POST from an unlisted origin = %d, want 403", code)
+	}
+}

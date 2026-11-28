@@ -30,6 +30,7 @@ func newRemoteCmd() *cobra.Command {
 		fps      int
 		output   string
 		redactQ  bool
+		allow    []string
 	)
 
 	cmd := &cobra.Command{
@@ -61,8 +62,8 @@ Examples:
 					"Warning: bound to %s with no authentication. Anyone who can reach "+
 						"port %d has full control of the browser and everything it is "+
 						"logged in to.\n"+
-						"Put a proxy or an SSH tunnel in front of it, or keep the port "+
-						"private.\n", bind, port)
+						"Put an authenticating proxy (named with --allow-host) or an SSH "+
+						"tunnel in front of it, or keep the port private.\n", bind, port)
 			}
 
 			cdpURL, err := remote.Discover(attach)
@@ -97,7 +98,7 @@ Examples:
 			go streamer.Watch(ctx)
 			go streamer.Heartbeat(ctx, 5*time.Second)
 
-			server := remote.NewServer(hub, streamer, assets, viewOnly)
+			server := remote.NewServer(hub, streamer, assets, viewOnly).AllowHosts(allow)
 
 			// Recording is off. The session only gives the page the ability to
 			// start one, and to browse what was recorded before.
@@ -180,6 +181,9 @@ Examples:
 	cmd.Flags().IntVar(&fps, "fps", 20, "Target frame rate")
 	cmd.Flags().StringVarP(&output, "output", "o", "",
 		"Recordings directory (default: ~/.atr/recordings)")
+	cmd.Flags().StringSliceVar(&allow, "allow-host", nil,
+		"A host name the live view answers to besides localhost and an address, "+
+			"such as a proxy's public name; repeatable")
 	cmd.Flags().BoolVar(&redactQ, "redact-query", false,
 		"Drop the query string and fragment from every URL a recording keeps")
 	addChangeFlags(cmd)
@@ -196,6 +200,7 @@ func newRemoteSetupCmd() *cobra.Command {
 		fps       int
 		check     bool
 		uninstall bool
+		allow     []string
 	)
 
 	cmd := &cobra.Command{
@@ -206,7 +211,8 @@ func newRemoteSetupCmd() *cobra.Command {
 The command writes a systemd user unit on Linux, or a launchd agent on macOS.
 
 The service authenticates nobody, so it binds 127.0.0.1 by default. Reach it
-from elsewhere over an SSH tunnel, or put a proxy in front of it.
+from elsewhere over an SSH tunnel, or put an authenticating proxy in front of
+it and name it with --allow-host.
 
 It does not install a browser. The browser belongs to ATR itself, and the live
 view attaches to whichever one ATR is driving.
@@ -249,7 +255,9 @@ Examples:
 						"doing so after a reboot. Anyone who can reach port %d gets full control "+
 						"of the browser and everything it is logged in to.\n", bind, port)
 			}
-			result, err := remote.Setup(remote.SetupOptions{Port: port, Bind: bind, FPS: fps})
+			result, err := remote.Setup(remote.SetupOptions{
+				Port: port, Bind: bind, FPS: fps, AllowHosts: allow,
+			})
 			if err != nil {
 				return err
 			}
@@ -270,6 +278,8 @@ Examples:
 	cmd.Flags().IntVar(&fps, "fps", 20, "Target frame rate")
 	cmd.Flags().BoolVar(&check, "check", false, "Report the state and change nothing")
 	cmd.Flags().BoolVar(&uninstall, "uninstall", false, "Remove the service")
+	cmd.Flags().StringSliceVar(&allow, "allow-host", nil,
+		"A host name the service answers to besides localhost and an address; repeatable")
 
 	return cmd
 }

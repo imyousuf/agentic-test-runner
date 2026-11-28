@@ -20,6 +20,8 @@ type SetupOptions struct {
 	Port int
 	Bind string
 	FPS  int
+	// AllowHosts are passed on as --allow-host, one each.
+	AllowHosts []string
 }
 
 // SetupResult reports what the setup did, so the caller can print it.
@@ -113,7 +115,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%s remote --port %d --bind %s --fps %d
+ExecStart=%s remote --port %d --bind %s --fps %d%s
 Restart=always
 # "atr remote setup" installs no browser by design, so "no browser running" is the
 # normal state right after install and the unit will exit until one appears.
@@ -122,7 +124,7 @@ RestartSec=15
 
 [Install]
 WantedBy=default.target
-`, systemdQuote(binary), opts.Port, systemdQuote(opts.Bind), opts.FPS)
+`, systemdQuote(binary), opts.Port, systemdQuote(opts.Bind), opts.FPS, systemdAllowHosts(opts.AllowHosts))
 
 	if err := os.WriteFile(servicePath, []byte(unit), 0o644); err != nil {
 		return fmt.Errorf("failed to write %s: %w", servicePath, err)
@@ -152,11 +154,20 @@ WantedBy=default.target
 	return nil
 }
 
+// systemdAllowHosts is the --allow-host arguments of ExecStart.
+func systemdAllowHosts(hosts []string) string {
+	var b strings.Builder
+	for _, h := range hosts {
+		b.WriteString(" --allow-host " + systemdQuote(h))
+	}
+	return b.String()
+}
+
 // systemdQuote makes a value one argument of ExecStart. systemd reads % as a
-// specifier and splits on spaces, so a binary under "~/my tools/50%" would
-// otherwise run something else, or nothing.
+// specifier, $ as a variable, and splits on spaces, so a binary under
+// "~/my tools/50%" would otherwise run something else, or nothing.
 func systemdQuote(v string) string {
-	v = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(v)
+	v = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%", "$", "$$").Replace(v)
 	return `"` + v + `"`
 }
 
@@ -176,6 +187,15 @@ func lingerEnabled() bool {
 	}
 	out, err := exec.Command("loginctl", "show-user", name, "--property=Linger").Output()
 	return err == nil && strings.Contains(string(out), "Linger=yes")
+}
+
+// plistAllowHosts is the --allow-host arguments of the plist.
+func plistAllowHosts(hosts []string) string {
+	var b strings.Builder
+	for _, h := range hosts {
+		b.WriteString("\n    <string>--allow-host</string>\n    <string>" + xmlEscape(h) + "</string>")
+	}
+	return b.String()
 }
 
 // xmlEscape makes a value safe to interpolate into the plist. A home directory
@@ -204,7 +224,7 @@ func setupLaunchd(servicePath, binary string, opts SetupOptions, result *SetupRe
     <string>--bind</string>
     <string>%s</string>
     <string>--fps</string>
-    <string>%d</string>
+    <string>%d</string>%s
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -214,7 +234,7 @@ func setupLaunchd(servicePath, binary string, opts SetupOptions, result *SetupRe
   <integer>10</integer>
 </dict>
 </plist>
-`, xmlEscape(binary), opts.Port, xmlEscape(opts.Bind), opts.FPS)
+`, xmlEscape(binary), opts.Port, xmlEscape(opts.Bind), opts.FPS, plistAllowHosts(opts.AllowHosts))
 
 	// No secret in it any more, so ordinary permissions.
 	if err := os.WriteFile(servicePath, []byte(plist), 0o644); err != nil {

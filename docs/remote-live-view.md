@@ -195,6 +195,7 @@ atr remote [flags]
 | `--fps` | `20` | The target frame rate. It sets `everyNthFrame`. |
 | `--output` | `~/.atr/recordings` | Where the page reads and writes recordings. |
 | `--redact-query` | `false` | Drop the query string and fragment from every URL a recording keeps. |
+| `--allow-host` | none | A host name it answers to besides localhost and an address: a proxy's public name, or a LAN name. Repeatable. |
 | `--change-threshold`, `--keep-every`, `--keep-all` | | The activity detector, as for `atr record start`. |
 
 Output:
@@ -225,6 +226,7 @@ atr remote setup [flags]
 | `--port` | `7788` | The port to write into the service. |
 | `--bind` | `127.0.0.1` | The listen address to write into the service. |
 | `--fps` | `20` | The frame rate to write into the service. |
+| `--allow-host` | none | Host names to write into the service, as for `atr remote`. |
 | `--check` | `false` | Report the state. Change nothing. |
 | `--uninstall` | `false` | Remove the service. |
 
@@ -405,10 +407,13 @@ The boundary is now where the process can be reached from:
 - A non-loopback bind warns, loudly, on the way up. It is allowed: anywhere
   that needs it is a deployment, and a deployment supplies its own
   authentication -- a reverse proxy, an SSO gateway, or a private network.
-- Answer only to a `Host` of `localhost` or an IP address. A site can point its
-  own name at 127.0.0.1, and would then be same-origin with the live view and
-  read every answer -- the tabs, the frames, the devtools log. An address, or
-  `localhost`, is a name no other site can take.
+- Answer only to a `Host` of `localhost`, an IP address, or a name given with
+  `--allow-host`. A site can point its own name at 127.0.0.1, and would then be
+  same-origin with the live view and read every answer -- the tabs, the frames,
+  the devtools log. An address, or `localhost`, is a name no other site can
+  take. Behind a reverse proxy, name its public host with `--allow-host`: the
+  page is then served at that name, and nginx's default of sending the
+  upstream's address as the `Host` works too.
 - Refuse a request that the viewer's browser says another site made
   (`Sec-Fetch-Site` other than `same-origin`, or an `Origin` other than the
   live view's own -- another port on this host is another application, and

@@ -63,7 +63,7 @@ func dragEvent(
 		Data:      data,
 		Modifiers: mod,
 	}
-	if err := ev.Call(page); err != nil {
+	if err := ev.Call(page.Timeout(cdpTimeout)); err != nil {
 		return fmt.Errorf("failed to dispatch the %s event: %w", kind, err)
 	}
 	return nil

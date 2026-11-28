@@ -158,7 +158,7 @@ func (s *Streamer) Mouse(m MouseMsg) error {
 		ev.Button = heldButton(m.Buttons)
 		ev.ClickCount = 0
 	}
-	if err := ev.Call(page); err != nil {
+	if err := ev.Call(page.Timeout(cdpTimeout)); err != nil {
 		return fmt.Errorf("failed to dispatch the mouse event: %w", err)
 	}
 	// No mark here. The capture script sees this click as a DOM event, along
@@ -187,7 +187,7 @@ func (s *Streamer) Wheel(w WheelMsg) error {
 		Modifiers: w.Mod,
 		Buttons:   &buttons,
 	}
-	if err := ev.Call(page); err != nil {
+	if err := ev.Call(page.Timeout(cdpTimeout)); err != nil {
 		return fmt.Errorf("failed to dispatch the wheel event: %w", err)
 	}
 	return nil
@@ -228,7 +228,7 @@ func (s *Streamer) Key(k KeyMsg) error {
 		ev.Commands = editingCommands(k)
 	}
 
-	if err := ev.Call(page); err != nil {
+	if err := ev.Call(page.Timeout(cdpTimeout)); err != nil {
 		return fmt.Errorf("failed to dispatch the key event: %w", err)
 	}
 	return nil
@@ -243,7 +243,7 @@ func (s *Streamer) Text(value string) error {
 	if page == nil {
 		return fmt.Errorf("no page is selected")
 	}
-	if err := (proto.InputInsertText{Text: value}).Call(page); err != nil {
+	if err := (proto.InputInsertText{Text: value}).Call(page.Timeout(cdpTimeout)); err != nil {
 		return fmt.Errorf("failed to insert the text: %w", err)
 	}
 	return nil

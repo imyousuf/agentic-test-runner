@@ -31,6 +31,9 @@ type Server struct {
 	assets   fs.FS
 	viewOnly bool
 	upgrader websocket.Upgrader
+	// allowed are the host names besides localhost and an address that the
+	// live view answers to (see AllowHosts).
+	allowed map[string]bool
 }
 
 /*
@@ -71,7 +74,7 @@ func (s *Server) WithSession(session *Session) *Server {
 // checkOrigin rejects a page from another site that tries to drive the browser.
 // guard has refused such a request already; this is the socket's own say.
 func (s *Server) checkOrigin(r *http.Request) bool {
-	return originAllowed(r)
+	return s.originAllowed(r)
 }
 
 // Handler builds the routes.
