@@ -2,12 +2,14 @@ package remote
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/jpeg"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/imyousuf/agentic-test-runner/internal/record"
 )
@@ -183,5 +185,45 @@ func TestOverlappingStopsBothGetTheManifest(t *testing.T) {
 	}
 	if s.Active() {
 		t.Error("the session still holds the recording after both stops")
+	}
+}
+
+// "atr record stop" the way the detached recorder meets it: a stop request
+// that Publish answers, and the recorder's own loop polling Status. The
+// moment the loop reads "not recording", the manifest has to be on the disk,
+// or the recorder exits without it.
+func TestAStopRequestLeavesNoMomentWithoutAManifest(t *testing.T) {
+	for round := 0; round < 5; round++ {
+		store, err := record.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := record.Start(store, record.StartOptions{Title: "requested"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sink := NewRecorderSink(rec, false)
+		for i := 0; i < 50; i++ {
+			sink.Frame(&Frame{JPEG: testJPEG(t)})
+		}
+		s := NewSession(store, NewStreamer(Options{}), record.Limits{}, false)
+		s.rec, s.sink = rec, sink
+
+		ctx, cancel := context.WithCancel(context.Background())
+		go s.Publish(ctx)
+		if err := store.RequestStop(rec.ID()); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for s.Status().Recording {
+			if time.Now().After(deadline) {
+				t.Fatal("the request was never answered")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if _, err := store.Load(rec.ID()); err != nil {
+			t.Errorf("round %d: not recording, and no manifest: %v", round, err)
+		}
+		cancel()
 	}
 }
