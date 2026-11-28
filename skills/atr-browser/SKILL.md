@@ -180,7 +180,7 @@ Prefer `ask` over `html` or `snapshot` when:
 
 ## Recording Browser Interactions
 
-Use `atr browser record` to capture user interactions and output a `.test.txt` behavior test file. A floating overlay appears in the browser showing recorded steps in real time.
+Use `atr browser record` to capture user interactions and output a `.test.txt` behavior test file. It draws nothing into the page; `--overlay` adds a panel of the recorded steps, which then appears in screenshots and session recordings too.
 
 ```bash
 # Record interactions on a page
@@ -190,7 +190,7 @@ atr browser record --url https://example.com -o repro-steps.test.txt
 atr browser record -o flow.test.txt
 ```
 
-Stop recording with Ctrl+C in the terminal or the "Stop" button in the browser overlay.
+Stop recording with Ctrl+C in the terminal, or with the overlay's "Stop" button when `--overlay` is on.
 
 The recorder captures clicks, form fills, keyboard shortcuts, navigation, scrolling, and select changes. It handles shadow DOM (web components) and generates stable CSS selectors. Password fields are automatically masked.
 
