@@ -417,6 +417,7 @@ func (r *runtime) jsWaitFor(target string, opts map[string]any) {
 
 	timeout := durationOf(opts["timeout"], defaultWaitTimeout)
 	visible, _ := opts["visible"].(bool)
+	started := time.Now()
 
 	var err error
 	if visible {
@@ -425,16 +426,39 @@ func (r *runtime) jsWaitFor(target string, opts map[string]any) {
 		err = r.browser.WaitForElement(r.ctx, target, timeout)
 	}
 	if err != nil {
-		r.throw(KindTimeout, target, "waiting for %q: %v", target, err)
+		// A selector the browser cannot parse is not a wait that ran out: it
+		// can never match, so there was nothing to wait for. Reported as a
+		// timeout it is retried — every retry failing the same way — and only
+		// then triaged, when the fault was in the script all along.
+		if errors.Is(err, ErrInvalidSelector) {
+			r.throwErr(err, target, fmt.Sprintf("waiting for %q", target))
+		}
+		r.checkCancelled()
+		r.throw(KindTimeout, target, "waiting for %q: %v (gave up after %s)", target, err, waitedSince(started))
 	}
+}
+
+// waitedSince is how long a call has actually been waiting, for its failure
+// message.
+//
+// What a failed wait reports is the time it spent, never the time it was
+// given. A lookup that came straight back used to be reported as "it was not
+// there after 30s" in a run that lasted 1.7s — a sentence that sends its
+// reader looking for a slow page, and that nobody could check against the
+// run's own duration because it was not a measurement of anything.
+func waitedSince(started time.Time) time.Duration {
+	return time.Since(started).Round(time.Millisecond)
 }
 
 func (r *runtime) jsWaitForText(text string, opts map[string]any) {
 	r.checkCtx()
 	r.curTarget = text
 	timeout := durationOf(opts["timeout"], defaultWaitTimeout)
-	if err := r.browser.WaitForText(text, timeout); err != nil {
-		r.throw(KindTimeout, text, "waiting for text %q: %v", text, err)
+	started := time.Now()
+	if err := r.browser.WaitForText(r.ctx, text, timeout); err != nil {
+		r.checkCancelled()
+		// The error already says what was being waited for.
+		r.throw(KindTimeout, text, "%v (gave up after %s)", err, waitedSince(started))
 	}
 }
 
@@ -453,6 +477,7 @@ func (r *runtime) jsExpectExists(target string, opts map[string]any) {
 	r.curTarget = target
 
 	timeout := durationOf(opts["timeout"], defaultWaitTimeout)
+	started := time.Now()
 	err := r.browser.WaitForElement(r.ctx, target, timeout)
 	present, fatal := existsOutcome(err)
 	if fatal != "" {
@@ -462,7 +487,7 @@ func (r *runtime) jsExpectExists(target string, opts map[string]any) {
 		// The run running out of time is not the application being wrong.
 		r.checkCtx()
 		r.throw(KindAssertion, target,
-			"expected %q to be on the page; it was not there after %s", target, timeout)
+			"expected %q to be on the page; it was not there after %s", target, waitedSince(started))
 	}
 }
 
@@ -480,7 +505,8 @@ func (r *runtime) jsExpectMissing(target string, opts map[string]any) {
 	r.curTarget = target
 
 	timeout := durationOf(opts["timeout"], defaultWaitTimeout)
-	deadline := time.Now().Add(timeout)
+	started := time.Now()
+	deadline := started.Add(timeout)
 
 	for {
 		err := r.browser.WaitForElement(r.ctx, target, existsBranchTimeout)
@@ -489,13 +515,18 @@ func (r *runtime) jsExpectMissing(target string, opts map[string]any) {
 			r.throw(fatal, target, "looking for %q: %v", target, err)
 		}
 		if !present {
+			// Unless the lookup was cut short by the run itself. The browser
+			// reports a lookup that ran out of time as "not found", and the
+			// run's deadline now ends a lookup too — so a run that expired
+			// mid-look would otherwise be told the thing had gone, and pass.
+			r.checkCtx()
 			return
 		}
 		if !time.Now().Before(deadline) {
 			// The run running out of time is not the application being wrong.
 			r.checkCtx()
 			r.throw(KindAssertion, target,
-				"expected %q to be gone from the page; it was still there after %s", target, timeout)
+				"expected %q to be gone from the page; it was still there after %s", target, waitedSince(started))
 		}
 		r.checkCtx()
 		time.Sleep(expectMissingPoll)
@@ -608,7 +639,7 @@ func (r *runtime) jsExpectText(target, expected string, opts map[string]any) {
 
 	// How long it actually waited, not how long it was told to: a failure
 	// that misreports its own patience is one nobody can reason about.
-	waited := time.Since(started).Round(time.Millisecond)
+	waited := waitedSince(started)
 
 	if !everFound {
 		r.throw(KindAssertion, target,
@@ -693,6 +724,13 @@ func (r *runtime) jsExists(target string) bool {
 	present, fatal := existsOutcome(err)
 	if fatal != "" {
 		r.throw(fatal, target, "checking whether %q exists: %v", target, err)
+	}
+	if !present {
+		// "Absent" is only an answer if the lookup had its time. One the run's
+		// deadline cut short has seen nothing, and whatever the script does
+		// with a false from it — an assertion, a branch that fails — would be
+		// the run's impatience reported as the application's behaviour.
+		r.checkCtx()
 	}
 	return present
 }

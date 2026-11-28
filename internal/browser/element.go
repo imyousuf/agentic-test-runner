@@ -12,6 +12,7 @@ import (
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/input"
 	"github.com/go-rod/rod/lib/proto"
+	"github.com/go-rod/rod/lib/utils"
 )
 
 var base64Std = base64.StdEncoding
@@ -284,7 +285,11 @@ func (b *Browser) Drag(ctx context.Context, fromTarget, toTarget string) error {
 		return fmt.Errorf("target element not found: %w", err)
 	}
 
-	// Use rod's built-in drag functionality via JavaScript
+	// The elements are passed as the remote objects they are. Handed over as
+	// *rod.Element they are marshalled to JSON, and the page receives two
+	// plain objects with nothing of an element about them — which is how
+	// every drag came to fail on "from.getBoundingClientRect is not a
+	// function".
 	_, err = page.Eval(`(from, to) => {
 		const fromRect = from.getBoundingClientRect();
 		const toRect = to.getBoundingClientRect();
@@ -311,35 +316,54 @@ func (b *Browser) Drag(ctx context.Context, fromTarget, toTarget string) error {
 		from.dispatchEvent(new DragEvent('dragend', {
 			bubbles: true, clientX: toX, clientY: toY, dataTransfer
 		}));
-	}`, fromEl, toEl)
+	}`, fromEl.Object, toEl.Object)
 
 	return err
 }
 
 // WaitForElement waits for an element to appear.
+//
+// It waits for timeout or until the caller's context ends, whichever comes
+// first. The context used to be taken and dropped, so the timeout alone ended
+// the wait: a script with two seconds of its run left sat in a sixty-second
+// wait for all sixty, and the run reported its own timeout a minute late.
 func (b *Browser) WaitForElement(ctx context.Context, target string, timeout time.Duration) error {
 	page, err := b.CurrentPage()
 	if err != nil {
 		return err
 	}
 
-	page = page.Timeout(timeout)
-	_, err = b.findElementWithin(page, target, timeout)
+	page = bindDeadline(page, ctx).Timeout(timeout)
+	_, err = b.findElementWithin(page, target, timeout, toSeeIfPresent)
 	return err
 }
 
 // WaitForElementVisible waits for an element to appear and be visible.
-// It retries until the element is both present and visible, or the timeout expires.
+// It retries until the element is both present and visible, the timeout
+// expires, or the caller's context ends.
 func (b *Browser) WaitForElementVisible(ctx context.Context, target string, timeout time.Duration) error {
 	page, err := b.CurrentPage()
 	if err != nil {
 		return err
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	page = bindDeadline(page, ctx)
 
 	deadline := time.Now().Add(timeout)
 	poll := 200 * time.Millisecond
 
 	for {
+		// The caller going away ends the wait, and is reported as what it is:
+		// a cancelled wait is not an element that failed to show.
+		if err := ctx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("element not visible before the caller's deadline: %s", target)
+			}
+			return err
+		}
+
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			return fmt.Errorf("element not visible within timeout: %s", target)
@@ -358,7 +382,17 @@ func (b *Browser) WaitForElementVisible(ctx context.Context, target string, time
 				return nil
 			}
 		}
-		time.Sleep(poll)
+		// A selector that does not parse will not parse on the next poll
+		// either. Polling it to the deadline spends the whole timeout to
+		// report "not visible", which hides what is actually wrong.
+		if errors.Is(err, ErrInvalidSelector) {
+			return err
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(poll):
+		}
 	}
 }
 
@@ -370,7 +404,7 @@ func (b *Browser) Snapshot(verbose bool) ([]ElementInfo, error) {
 	}
 
 	// Get all interactive elements
-	elements, err := page.Elements("button, input, select, textarea, a, [role], [aria-label], [data-testid]")
+	elements, err := page.Elements(snapshotSelector)
 	if err != nil {
 		return nil, err
 	}
@@ -527,8 +561,65 @@ func asNotFound(target string, err error) error {
 // with errors.Is rather than on message text.
 var ErrElementNotFound = errors.New("element not found")
 
+// How often a lookup that has not found its target looks again.
+const (
+	// lookupPollStart is the first retry interval. Short, because most late
+	// elements are only a render behind.
+	lookupPollStart = 100 * time.Millisecond
+	// lookupPollMax is the longest a lookup goes without looking.
+	lookupPollMax = 500 * time.Millisecond
+	// lookupLastLook is how long before its deadline a lookup takes its
+	// final look.
+	lookupLastLook = 100 * time.Millisecond
+)
+
+// lookupSleeper paces the retries of a lookup: quick at first, never more
+// than lookupPollMax apart, and with one look timed to land just before the
+// deadline.
+//
+// rod's own default backs off by doubling to a one-second ceiling, and
+// overshoots it once on the way: it looks at about 0.2s, 0.6s and 1.4s, and
+// then not again until 3s. Against the three seconds a lookup gets by default
+// that is a budget of 1.4 — whatever rendered in the second half was never
+// looked for again and was reported missing, which is drift, which is a
+// repair. And any wait at all was blind for its last second.
+//
+// One look is one round trip to the page, so a ceiling of half a second
+// costs two of those a second while something is being waited for.
+func lookupSleeper() utils.Sleeper {
+	interval := lookupPollStart
+	tookLastLook := false
+
+	return func(ctx context.Context) error {
+		wait := interval
+		if interval *= 2; interval > lookupPollMax {
+			interval = lookupPollMax
+		}
+
+		// When the deadline would arrive during this sleep, wake up short of
+		// it instead, so there is still time to look and to act on what is
+		// found. Once only: after that the deadline ends the lookup.
+		if deadline, ok := ctx.Deadline(); ok && !tookLastLook {
+			if untilLastLook := time.Until(deadline) - lookupLastLook; untilLastLook < wait {
+				wait = max(untilLastLook, 0)
+				tookLastLook = true
+			}
+		}
+
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return nil
+		}
+	}
+}
+
 func tryFind(page *rod.Page, timeout time.Duration, fn func(*rod.Page) (*rod.Element, error)) (*rod.Element, error) {
-	el, err := fn(page.Timeout(timeout))
+	el, err := fn(page.Timeout(timeout).Sleeper(lookupSleeper))
 	if err != nil {
 		return nil, err
 	}
@@ -548,146 +639,57 @@ func tryFind(page *rod.Page, timeout time.Duration, fn func(*rod.Page) (*rod.Ele
 	// unbounded, and rod waits for interactability: an element that never
 	// becomes interactable would block the caller forever. So the action gets
 	// its own budget instead.
-	return el.Context(page.Timeout(elementActionTimeout).GetContext()), nil
+	//
+	// The lookup's pacing is left behind with its deadline. An element carries
+	// the sleeper of the page it was found through, and uses it for its own
+	// waits — to become interactable, to stop moving. Those keep rod's.
+	return actionBound(page, el), nil
+}
+
+// actionBound returns el ready to be acted on: bound to page's own context
+// with an action-sized deadline, rather than to whatever was left of the
+// search that found it. See tryFind.
+func actionBound(page *rod.Page, el *rod.Element) *rod.Element {
+	return el.Context(page.Timeout(elementActionTimeout).GetContext()).Sleeper(rod.DefaultSleeper)
 }
 
 func (b *Browser) findElement(page *rod.Page, target string) (*rod.Element, error) {
-	return b.findElementWithin(page, target, searchTimeout(page.GetContext()))
+	return b.findElementWithin(page, target, searchTimeout(page.GetContext()), toActOn)
 }
 
 // findElementWithin is findElement with the budget stated outright, for
 // callers that have been given an explicit timeout to honour.
-func (b *Browser) findElementWithin(page *rod.Page, target string, budget time.Duration) (*rod.Element, error) {
-	// Each strategy in the fallback chain gets a slice of the budget rather
-	// than a fixed 500ms, so that a generous caller is generous all the way
-	// down. At the default budget this works out at the same 500ms as before.
-	perAttempt := budget / 6
-	if perAttempt < 500*time.Millisecond {
-		perAttempt = 500 * time.Millisecond
-	}
-	if perAttempt > minElementSearchTimeout {
-		perAttempt = minElementSearchTimeout
-	}
-
-	// XPath selectors
-	if strings.HasPrefix(target, "//") {
-		el, err := tryFind(page, budget, func(p *rod.Page) (*rod.Element, error) {
-			return p.ElementX(target)
-		})
-		return el, asNotFound(target, err)
+func (b *Browser) findElementWithin(page *rod.Page, target string, budget time.Duration, purpose lookupPurpose) (*rod.Element, error) {
+	// XPath and :has-text() are resolved by the same code the selector reads
+	// use, so the two paths cannot come to accept different grammars again.
+	if isXPath(target) {
+		return findByXPath(page, target, budget)
 	}
 
 	// :has-text() is not CSS, so it has to be resolved before querySelector
 	// ever sees it.
 	if base, want, ok := splitHasText(target); ok {
-		el, err := tryFind(page, budget, func(p *rod.Page) (*rod.Element, error) {
-			return resolveHasText(p, base, want)
-		})
-		return el, asNotFound(target, err)
+		return findByHasText(page, target, base, want, budget)
 	}
 
-	// CSS selectors: unambiguous prefixes or structural analysis
-	if strings.HasPrefix(target, "#") || strings.HasPrefix(target, ".") ||
-		strings.HasPrefix(target, "[") || looksLikeCSSSelector(target) {
+	// A target the caller clearly meant as CSS is CSS and nothing else: it is
+	// waited for, a miss is the answer, and one that does not parse is
+	// reported as malformed.
+	if unambiguousCSS(target) {
 		el, err := tryFind(page, budget, func(p *rod.Page) (*rod.Element, error) {
 			return p.Element(target)
 		})
-		if err != nil && unambiguousCSS(target) {
-			// Only a selector the caller clearly meant as CSS is reported as
-			// malformed. A guessed one falls through to the strategies below,
-			// so prose containing a colon is still matched as text.
-			if invalid := invalidSelector(target, err); errors.Is(invalid, ErrInvalidSelector) {
-				return nil, invalid
-			}
+		if invalid := invalidSelector(target, err); errors.Is(invalid, ErrInvalidSelector) {
+			return nil, invalid
 		}
-		if err == nil || unambiguousCSS(target) {
-			return el, asNotFound(target, err)
-		}
+		return el, asNotFound(target, err)
 	}
 
-	// Try by UID (e.g., "e0", "e1")
-	if strings.HasPrefix(target, "e") {
-		if el, err := tryFind(page, perAttempt, func(p *rod.Page) (*rod.Element, error) {
-			elements, err := p.Elements("button, input, select, textarea, a, [role], [aria-label], [data-testid]")
-			if err != nil {
-				return nil, err
-			}
-			var idx int
-			if _, err := fmt.Sscanf(target, "e%d", &idx); err == nil && idx >= 0 && idx < len(elements) {
-				return elements[idx], nil
-			}
-			return nil, fmt.Errorf("UID %s not found", target)
-		}); err == nil {
-			return el, nil
-		}
-	}
-
-	// Try by aria-label
-	if el, err := tryFind(page, perAttempt, func(p *rod.Page) (*rod.Element, error) {
-		return p.Element(fmt.Sprintf(`[aria-label="%s"]`, target))
-	}); err == nil {
-		return el, nil
-	}
-
-	// Try by data-testid
-	if el, err := tryFind(page, perAttempt, func(p *rod.Page) (*rod.Element, error) {
-		return p.Element(fmt.Sprintf(`[data-testid="%s"]`, target))
-	}); err == nil {
-		return el, nil
-	}
-
-	// Try by name attribute
-	if el, err := tryFind(page, perAttempt, func(p *rod.Page) (*rod.Element, error) {
-		return p.Element(fmt.Sprintf(`[name="%s"]`, target))
-	}); err == nil {
-		return el, nil
-	}
-
-	// Try by placeholder
-	if el, err := tryFind(page, perAttempt, func(p *rod.Page) (*rod.Element, error) {
-		return p.Element(fmt.Sprintf(`[placeholder="%s"]`, target))
-	}); err == nil {
-		return el, nil
-	}
-
-	// Try by XPath exact text match — precise, avoids matching containers
-	if el, err := tryFind(page, perAttempt, func(p *rod.Page) (*rod.Element, error) {
-		return p.ElementX(fmt.Sprintf(`//*[normalize-space(text())="%s"]`, target))
-	}); err == nil {
-		return el, nil
-	}
-
-	// Try by text content for buttons and links only (not container roles)
-	if el, err := tryFind(page, perAttempt, func(p *rod.Page) (*rod.Element, error) {
-		return p.ElementR("button, a", target)
-	}); err == nil {
-		return el, nil
-	}
-
-	// Try by label text (for form fields associated via for/id)
-	if el, err := tryFind(page, perAttempt, func(p *rod.Page) (*rod.Element, error) {
-		// Find label with matching text, then get its associated input via "for" attribute
-		label, err := p.ElementR("label", "^"+regexp.QuoteMeta(target)+"$")
-		if err != nil {
-			return nil, err
-		}
-		forAttr, err := label.Attribute("for")
-		if err != nil || forAttr == nil || *forAttr == "" {
-			return nil, fmt.Errorf("label has no for attribute")
-		}
-		return p.Element("#" + *forAttr)
-	}); err == nil {
-		return el, nil
-	}
-
-	// Final attempt: any element containing the text via regex
-	if el, err := tryFind(page, perAttempt, func(p *rod.Page) (*rod.Element, error) {
-		return p.ElementR("*", target)
-	}); err == nil {
-		return el, nil
-	}
-
-	return nil, fmt.Errorf("%w: %s", ErrElementNotFound, target)
+	// Anything else is a plain target, read every way it can be — including
+	// as a selector, when it happens to look like one. That is only a guess,
+	// so prose containing a colon is still matched as text and a guess that
+	// does not parse is never called malformed.
+	return findPlainTarget(page, target, budget, purpose)
 }
 
 // GetElementScreenshot captures a screenshot of a specific element.
@@ -707,9 +709,16 @@ func (b *Browser) GetElementScreenshot(target string) ([]byte, error) {
 	return el.Screenshot(proto.PageCaptureScreenshotFormatPng, 0)
 }
 
-// findElementByCSS finds an element using a CSS selector directly, without
-// the multi-strategy fallback chain. Use this when the caller knows the
-// target is explicitly a CSS selector.
+// findBySelector finds an element by an explicit selector — CSS, XPath or
+// :has-text() — without the multi-strategy fallback chain. Use this when the
+// caller knows the target is a selector rather than a UID or visible text.
+//
+// The grammar is findElement's, minus the guessing: every API that takes a
+// target accepts the same three spellings. This used to take CSS and
+// :has-text() only, so an XPath that atr.click resolved was refused as an
+// invalid selector by atr.text — the compile prompt promises "CSS or XPath",
+// the model reads through the XPath it has just clicked with, and the first
+// replay of a correct script failed as a script fault.
 //
 // Budget and failure reporting match findElement deliberately. This used to
 // spend a fixed three seconds whatever the caller allowed, and to return rod's
@@ -717,21 +726,54 @@ func (b *Browser) GetElementScreenshot(target string) ([]byte, error) {
 // retryable but not repairable. So a renamed id behind atr.text was retried
 // until the run gave up instead of being handed to the repair path, while the
 // identical rename behind atr.click was repaired.
-func (b *Browser) findElementByCSS(page *rod.Page, selector string) (*rod.Element, error) {
+func (b *Browser) findBySelector(page *rod.Page, selector string) (*rod.Element, error) {
+	budget := searchTimeout(page.GetContext())
+
+	if isXPath(selector) {
+		return findByXPath(page, selector, budget)
+	}
 	if base, want, ok := splitHasText(selector); ok {
-		el, err := tryFind(page, searchTimeout(page.GetContext()), func(p *rod.Page) (*rod.Element, error) {
-			return resolveHasText(p, base, want)
-		})
-		return el, asNotFound(selector, err)
+		return findByHasText(page, selector, base, want, budget)
 	}
 
-	el, err := tryFind(page, searchTimeout(page.GetContext()), func(p *rod.Page) (*rod.Element, error) {
+	el, err := tryFind(page, budget, func(p *rod.Page) (*rod.Element, error) {
 		return p.Element(selector)
 	})
 	if invalid := invalidSelector(selector, err); errors.Is(invalid, ErrInvalidSelector) {
 		return nil, invalid
 	}
 	return el, asNotFound(selector, err)
+}
+
+// isXPath reports whether a target is written as XPath. The one test for it,
+// so that what counts as XPath is the same wherever a target is resolved.
+func isXPath(target string) bool {
+	return strings.HasPrefix(target, "//")
+}
+
+// findByXPath resolves an XPath, waiting up to budget for it to match.
+//
+// An expression the browser cannot parse is reported as ErrInvalidSelector,
+// the same as malformed CSS: it can never match, so it is a defect in the
+// script rather than something to wait out. Left as rod's raw evaluation error
+// it classified as environmental, and an environmental failure is retried.
+func findByXPath(page *rod.Page, target string, budget time.Duration) (*rod.Element, error) {
+	el, err := tryFind(page, budget, func(p *rod.Page) (*rod.Element, error) {
+		return p.ElementX(target)
+	})
+	if invalid := invalidSelector(target, err); errors.Is(invalid, ErrInvalidSelector) {
+		return nil, invalid
+	}
+	return el, asNotFound(target, err)
+}
+
+// findByHasText resolves a :has-text() target that splitHasText has already
+// taken apart.
+func findByHasText(page *rod.Page, target, base, want string, budget time.Duration) (*rod.Element, error) {
+	el, err := tryFind(page, budget, func(p *rod.Page) (*rod.Element, error) {
+		return resolveHasText(p, base, want)
+	})
+	return el, asNotFound(target, err)
 }
 
 // GetElementScreenshotByCSS captures a screenshot of a specific element
@@ -745,7 +787,7 @@ func (b *Browser) GetElementScreenshotByCSS(selector string) ([]byte, error) {
 
 	defer b.hideHud(page)()
 
-	el, err := b.findElementByCSS(page, selector)
+	el, err := b.findBySelector(page, selector)
 	if err != nil {
 		return nil, err
 	}
@@ -812,7 +854,7 @@ func (b *Browser) ScrollElement(selector string, x, y int, toBottom, toTop bool)
 		}, nil
 	}
 
-	el, err := b.findElementByCSS(page, selector)
+	el, err := b.findBySelector(page, selector)
 	if err != nil {
 		return nil, err
 	}
@@ -1024,7 +1066,7 @@ func (b *Browser) GetElementFullHeightScreenshot(selector string) ([]byte, error
 		return nil, err
 	}
 
-	el, err := b.findElementByCSS(page, selector)
+	el, err := b.findBySelector(page, selector)
 	if err != nil {
 		return nil, err
 	}
@@ -1087,7 +1129,7 @@ func (b *Browser) GetTextContent(selector string, mode string) (*TextResult, err
 		return nil, err
 	}
 
-	el, err := b.findElementByCSS(page, selector)
+	el, err := b.findBySelector(page, selector)
 	if err != nil {
 		return nil, err
 	}
@@ -1254,7 +1296,7 @@ type DownloadedImage struct {
 	Error  string `json:"error,omitempty"`
 }
 
-// DownloadImages downloads images found within elements matching a CSS selector.
+// DownloadImages downloads images found within the element a selector names.
 // It finds all <img> elements within scope and fetches their src via the browser.
 // If fallbackScreenshot is true and no <img> tags are found, it screenshots each matching element.
 func (b *Browser) DownloadImages(selector string, fallbackScreenshot bool) ([]DownloadedImage, error) {
@@ -1263,29 +1305,29 @@ func (b *Browser) DownloadImages(selector string, fallbackScreenshot bool) ([]Do
 		return nil, err
 	}
 
-	// First, try to find <img> elements within the selector scope
-	imgResult, err := page.Eval(`(sel) => {
-		const container = document.querySelector(sel);
-		if (!container) return { error: "selector not found" };
-		const imgs = container.querySelectorAll('img');
+	// The scope is resolved the way every other selector read resolves its
+	// element. It used to be handed to document.querySelector in the page,
+	// which made this the one read that took CSS only — and half of it at
+	// that, since the screenshot fallback below already took :has-text().
+	container, err := b.findBySelector(page, selector)
+	if err != nil {
+		return nil, err
+	}
+
+	imgResult, err := container.Eval(`function() {
 		const results = [];
-		for (const img of imgs) {
+		for (const img of this.querySelectorAll('img')) {
 			if (img.src) {
 				results.push({ src: img.src, alt: img.alt || '' });
 			}
 		}
-		return { imgs: results, containerCount: container.querySelectorAll(sel === container.tagName.toLowerCase() ? '*' : sel).length };
-	}`, selector)
+		return results;
+	}`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find images: %w", err)
 	}
 
-	raw := imgResult.Value.Map()
-	if errVal := raw["error"]; errVal.Val() != nil {
-		return nil, fmt.Errorf("%s: %s", errVal.Str(), selector)
-	}
-
-	imgs := raw["imgs"].Arr()
+	imgs := imgResult.Value.Arr()
 
 	if len(imgs) > 0 {
 		// Download each image via browser fetch (avoids CORS issues)
@@ -1488,7 +1530,7 @@ func (b *Browser) GetBatchComputedStyles(selectors []string, properties []string
 	for _, sel := range selectors {
 		result := BatchStyleResult{Selector: sel}
 
-		el, err := b.findElementByCSS(page, sel)
+		el, err := b.findBySelector(page, sel)
 		if err != nil {
 			result.Matched = false
 			results = append(results, result)
@@ -1680,7 +1722,7 @@ func (b *Browser) GetCleanSnapshot(selector string, opts CleanSnapshotOptions) (
 		return "", nil, err
 	}
 
-	el, err := b.findElementByCSS(page, selector)
+	el, err := b.findBySelector(page, selector)
 	if err != nil {
 		return "", nil, fmt.Errorf("no element found for selector: %q", selector)
 	}
@@ -1926,7 +1968,7 @@ func (b *Browser) GetComputedStyles(selector string, properties []string) (map[s
 		return nil, err
 	}
 
-	el, err := b.findElementByCSS(page, selector)
+	el, err := b.findBySelector(page, selector)
 	if err != nil {
 		return nil, err
 	}

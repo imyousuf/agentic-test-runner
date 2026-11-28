@@ -249,6 +249,60 @@ below), `atr.text`, `atr.html`, `atr.url`, `atr.title`, `atr.snapshot`,
 
 **Pages** — `atr.newPage`, `atr.listPages`, `atr.selectPage`, `atr.closePage`
 
+**Targets** — every call that takes a target accepts the same grammar: CSS,
+XPath (anything beginning `//`), or CSS with a trailing `:has-text("...")`,
+which picks the first element matching the CSS part whose text contains that
+string, ignoring case. An element's text is what it shows — or, for a field,
+its value or else its placeholder, and for a select its chosen option. The reads
+(`atr.text`, `atr.expectText`, `atr.scroll`) take exactly what the actions and
+waits take, so a script can read through the XPath it has just clicked with.
+The actions and waits also accept a plain target — visible text, an
+aria-label, a data-testid, a name, a placeholder or a snapshot UID; the reads
+take a selector only.
+
+A plain target is read every one of those ways on every look, and the first
+reading that names an element wins: as a selector if it could be one, then a
+snapshot UID, aria-label, data-testid, name, placeholder, exact text, the text
+of a button or link in part, a label (which names the field it is for), and
+last any text on the page. A snapshot UID is `e` and a number and nothing more:
+`e2e suite` is text.
+
+Text in part is the loose end of that list, and is handled as one:
+
+- It is matched as written — not as a pattern — against what the page shows:
+  the text the body renders and the values its fields show, never the title or
+  the source of a script. It resolves to the smallest element showing it.
+- For an action — a click, a fill, a hover — it joins the lookup half way
+  through the budget, and after a second at most. Until then only the exact
+  readings are tried, so a click on `Save` goes to the Save button that is a
+  render away rather than to the "Saved filters" heading already there. A wait
+  or an existence check asks only whether the target is on the page, not which
+  element it is, and looks every way from the first look.
+- A target written as a selector — one with selector punctuation, or made only
+  of lower-case element names such as `dialog` or `ul li` — is never matched in
+  part. A selector that matches nothing yet is waited for, not looked for
+  inside the page's text. `Details`, capitalised, is a word.
+
+Exact text is the exception to "what the page shows": it names an element by
+its whole text whether or not the element is rendered, which is what lets
+`atr.waitFor(text, {visible: true})` find something and then wait for it to
+appear.
+
+`atr.waitForText` likewise waits for the page to *show* the text. A page's own
+scripts usually contain the words they will later display, and those do not
+count.
+
+All three spellings are waited for alike, and so is a plain target. One that
+has not rendered yet is polled for until the call's budget runs out. The
+budget is the `timeout` a wait or an `expect…` was given; for an action it is up
+to fifteen seconds of whatever the run has left; and a read that takes no
+timeout (`atr.text`, `atr.scroll`) gets three seconds. A lookup looks again
+after a tenth of a second, then at widening intervals up to every half second,
+and once more a tenth of a second before its budget ends — so a target is found
+within half a second of appearing, up to that last look. When a wait does fail,
+its message gives the time it actually waited ("it was not there after
+10.004s"), not the timeout it was handed.
+
 **Inputs** — `values.get(key[, fallback])`, `values.int`, `values.bool`,
 `values.has`, `values.keys()`. Values may contain `$(command)` and `${VAR}`,
 expanded at read time.
@@ -526,12 +580,30 @@ regression must not be hidden by a flaky neighbour.
 
 ## Editing
 
-Edit the **spec**, not the script — the next run recompiles from it. If you
-edit the script by hand it keeps working, but its header no longer matches the
-spec, so the following run will regenerate and overwrite your changes. To keep
-a hand-written script, remove the `atr-spec-sha256` line; ATR will then treat
-it as stale and refuse to run it under `--no-compile` rather than silently
-replacing it.
+Edit the **spec**, not the script — the next run recompiles from it. A script
+you edit by hand keeps its header, so ATR still treats it as its own: it is
+replayed while the spec stays as it was, compiled over the next time the spec
+changes, and rewritten if a repair is ever applied to it.
+
+To keep a hand-written script, remove the `atr-spec-sha256` line. That line is
+the only marker. Without it the script is yours, and ATR replays it exactly as
+it stands — on a plain run and under `--no-compile` alike, and whatever the
+spec says, since there is no hash to hold the spec against. It is never
+compiled over, never rewritten by a repair, never stamped with a library hash
+and never hoisted into `_shared.js`. A failure is still triaged, so you learn
+whether the page moved or the application broke. It is judged against what the
+script itself checks, not against the spec — the two are not tied together, so
+something the spec asks for and the script never checked is not the
+application's fault. No rewrite is asked for; the agent's reason says what
+moved and what to change, and that is what is reported. `--recompile` is the
+one way to hand the script back: it replaces the file with a freshly compiled
+one, and says so.
+
+"No hash line" means none anywhere in a file that has something in it. A script
+whose hash line has merely been pushed out of the header — by a licence comment
+or a `'use strict'` added above it — is not hand-written; it is a compiled
+script ATR can no longer vouch for, and it is compiled again, as an empty file
+is.
 
 A script therefore has three states, and they mean different things:
 
@@ -539,7 +611,7 @@ A script therefore has three states, and they mean different things:
 |--------|-------|------------------------|
 | hash matches the spec | verified | replays it; no model calls unless it fails |
 | hash plus `// atr-unverified` | compiled, never completed a run | compiles again |
-| no hash line | hand-written | leaves it alone; refuses under `--no-compile` |
+| no hash line | hand-written | replays it as it is, under `--no-compile` too; never compiles over it, repairs it or hoists from it |
 
 The middle state exists because a compile used to be trusted the moment the
 model stopped talking. A script that could not run was stamped anyway and

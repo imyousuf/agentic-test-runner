@@ -195,7 +195,14 @@ Drag from one element to another.
 atr browser wait <selector> [--timeout 5000] [--visible]
 ```
 
-Wait for an element matching the CSS selector to appear in the DOM.
+Wait for an element matching the selector to appear in the DOM.
+
+A selector is CSS, XPath (anything beginning `//`), or CSS with a trailing
+`:has-text("...")`, here and in every command below that takes one: `scroll`,
+`screenshot`, `text`, `computed-styles`, `clean-snapshot` and `download-images`
+accept the same three spellings `click` and `wait` do. (`click` and `wait` also
+take a UID, visible text, an aria-label or a data-testid; the others take a
+selector only.)
 
 | Flag | Description |
 |------|-------------|
@@ -512,8 +519,8 @@ The server exposes a REST API at `http://localhost:<port>/api/v1`:
 | `/url` | GET | Get current URL |
 | `/title` | GET | Get page title |
 | `/eval` | POST | Execute JavaScript |
-| `/computed-styles` | GET | Get computed CSS styles |
-| `/computed-styles-diff` | GET | Compare styles across pages |
+| `/computed-styles` | GET, POST | Get computed CSS styles; POST takes the request as JSON, with a batch as `"selectors": [...]` |
+| `/computed-styles-diff` | GET, POST | Compare styles across pages; POST as above |
 | `/text` | GET | Extract text content |
 | `/clean-snapshot` | GET | Get cleaned DOM subtree |
 | `/font-check` | GET | Check font load status |
