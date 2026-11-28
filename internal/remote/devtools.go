@@ -105,13 +105,22 @@ func (s *Streamer) startTap(bound *rod.Page, targetID string) {
 	zero := 0
 	// Zero buffers because the tap keeps no body. Chrome would otherwise hold
 	// every response in memory for a Network.getResponseBody nobody calls.
-	_ = proto.NetworkEnable{
+	//
+	// Bounded, and the tap given up when one fails: the subscription below
+	// runs on the caller's goroutine and enables any domain that is not on
+	// yet with no deadline, so on a renderer that answers nothing it would
+	// never return. The picture is worth more than the log.
+	enabled := bound.Timeout(cdpTimeout)
+	network := proto.NetworkEnable{
 		MaxTotalBufferSize:    &zero,
 		MaxResourceBufferSize: &zero,
 		MaxPostDataSize:       &zero,
-	}.Call(bound)
-	_ = proto.RuntimeEnable{}.Call(bound)
-	_ = proto.LogEnable{}.Call(bound)
+	}
+	if network.Call(enabled) != nil ||
+		(proto.RuntimeEnable{}).Call(enabled) != nil ||
+		(proto.LogEnable{}).Call(enabled) != nil {
+		return
+	}
 
 	t := &tap{
 		s:        s,
@@ -122,7 +131,7 @@ func (s *Streamer) startTap(bound *rod.Page, targetID string) {
 	}
 
 	url := ""
-	if info, err := bound.Info(); err == nil {
+	if info, err := bound.Timeout(cdpTimeout).Info(); err == nil {
 		url = info.URL
 	}
 	seam := record.LogEvent{
@@ -307,11 +316,17 @@ func (t *tap) allow(now time.Time) bool {
 
 // scrub takes the query string off a URL when the recording asked for it.
 func (t *tap) scrub(u string) string {
-	if !t.redact || u == "" {
+	if !t.redact {
 		return u
 	}
-	if i := strings.IndexByte(u, '?'); i >= 0 {
-		return u[:i] + "?…"
+	return redactURL(u)
+}
+
+// redactURL drops what follows the path: the query string, and the fragment,
+// which is where an OAuth implicit flow puts its access token.
+func redactURL(u string) string {
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		return u[:i] + string(u[i]) + "…"
 	}
 	return u
 }

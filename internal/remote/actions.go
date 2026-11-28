@@ -1,7 +1,9 @@
 package remote
 
 import (
+	"context"
 	"strings"
+	"time"
 
 	"github.com/go-rod/rod"
 	"github.com/ysmood/gson"
@@ -38,38 +40,77 @@ somebody typed; it never says what. The script does mask password fields, but
 the mark carries no value at all, because a search box and a passphrase are
 typed the same way.
 */
-func (s *Streamer) startActions(bound *rod.Page, targetID string) {
-	stop, err := bound.Expose(timelineBinding, func(payload gson.JSON) (any, error) {
+func (s *Streamer) startActions(page *rod.Page, gen int) {
+	// A context of its own rather than the stream's. The stream's is cancelled
+	// when the tab is left, and a binding asked to go on a cancelled page is
+	// never removed: one more global in the tab for every visit.
+	ctx, cancel := context.WithCancel(context.Background())
+	p := page.Context(ctx)
+
+	// Attaching needs the renderer to answer. One that never does is given
+	// up on, which cancels the calls still waiting on it.
+	attached := make(chan struct{})
+	go func() {
+		select {
+		case <-attached:
+		case <-time.After(cdpTimeout):
+			cancel()
+		}
+	}()
+	stop, err := p.Expose(timelineBinding, func(payload gson.JSON) (any, error) {
 		if act, ok := timelineAction(payload); ok {
 			s.act(act)
 		}
 		return nil, nil
 	})
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		// A page that will not take the binding still streams and still logs.
 		// Losing the marks is worth less than losing the picture.
+		cancel()
 		return
 	}
 
 	script := browser.CaptureScript(timelineBinding, false)
 	// On every document, so a navigation does not silently end the capture,
 	// and once now, because the current document has already loaded.
-	remove, _ := bound.EvalOnNewDocument(script)
-	_, _ = bound.Eval(`() => { ` + script + ` }`)
+	remove, _ := p.EvalOnNewDocument(script)
+	_, _ = p.Timeout(cdpTimeout).Eval(`() => { ` + script + ` }`)
+	close(attached)
+
+	detach := func() {
+		// Bounded, and then cancelled either way: a renderer that has wedged
+		// answers neither call, and the stop must not wait on it.
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = stop()
+			if remove != nil {
+				_ = remove()
+			}
+		}()
+		select {
+		case <-done:
+		case <-time.After(cdpTimeout):
+		}
+		cancel()
+	}
 
 	s.mu.Lock()
-	s.actionStops = append(s.actionStops, func() {
-		_ = stop()
-		if remove != nil {
-			_ = remove()
-		}
-	})
+	if s.gen != gen {
+		// The stream moved on while this was attaching.
+		s.mu.Unlock()
+		detach()
+		return
+	}
+	s.actionStops = append(s.actionStops, detach)
 	s.mu.Unlock()
-	_ = targetID
 }
 
 // stopActions detaches the capture from the page it was on. Called when the
-// stream moves, so the bindings do not pile up one per tab switch.
+// stream stops, before its page is cancelled.
 func (s *Streamer) stopActions() {
 	s.mu.Lock()
 	stops := s.actionStops

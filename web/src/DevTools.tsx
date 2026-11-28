@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clock, humanBytes } from './api';
-import { build, isFailed, matches, type Tab } from './devtools';
-import type { ConsoleRow, NetRow } from './devtools';
+import { build, isFailed, matches, type Tab } from './devtoolsModel';
+import type { ConsoleRow, NetRow } from './devtoolsModel';
 import type { LogEvent, LogLevel } from './protocol';
 
 interface Props {

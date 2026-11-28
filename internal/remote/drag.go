@@ -32,7 +32,7 @@ type dragSession struct {
 // gen guards against a stale stream: an event from a screencast that has since
 // been replaced must not install a drag on its successor.
 func (s *Streamer) interceptDrags(bound *rod.Page, gen int) error {
-	if err := (proto.InputSetInterceptDrags{Enabled: true}).Call(bound); err != nil {
+	if err := (proto.InputSetInterceptDrags{Enabled: true}).Call(bound.Timeout(cdpTimeout)); err != nil {
 		return fmt.Errorf("failed to intercept drags: %w", err)
 	}
 

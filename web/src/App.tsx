@@ -59,7 +59,7 @@ export function App() {
           <span className="grow" />
           <ThemeButton />
         </div>
-        <Library onOpen={(id) => go(`/recordings/${id}`)} />
+        <Library onOpen={(id) => go(`/recordings/${id}`)} viewOnly={state.viewOnly} />
       </div>
     );
   }

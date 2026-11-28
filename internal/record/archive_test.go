@@ -238,3 +238,93 @@ func TestExportRefusesAnIDThatIsNotOne(t *testing.T) {
 		t.Error("export accepted a traversal as an id")
 	}
 }
+
+// zipOf builds an archive from name -> body.
+func zipOf(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+/*
+An archive is somebody else's, and its manifest's frame names reach a URL the
+player fetches and the list ffmpeg reads. "../../navigate?url=..." would have
+the player drive the browser, and "../../secret.jpg" put the user's own files
+in the MP4. Only a name the recorder could have written gets in.
+*/
+func TestImportRefusesAManifestThatNamesSomethingOtherThanAFrame(t *testing.T) {
+	for _, file := range []string{
+		"../../../navigate?url=javascript:alert(1)",
+		"../../private.jpg",
+		"/etc/passwd",
+		"000001.jpg'\nfile '/etc/passwd",
+		"000001.png",
+	} {
+		m, _ := json.Marshal(Manifest{
+			Version: 2, ID: "20260101-120000-tampered",
+			Frames: []FrameRecord{{Seq: 1, File: file}},
+		})
+		archive := zipOf(t, map[string]string{
+			manifestFile:              string(m),
+			framesDir + "/000001.jpg": "jpeg",
+		})
+		dst, err := NewStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Import(dst, bytes.NewReader(archive), int64(len(archive)), false); err == nil {
+			t.Errorf("imported a manifest naming the frame %q", file)
+		}
+	}
+}
+
+// The same check guards what is already on the disk, so a manifest written by
+// hand, or by an older build's import, is refused rather than served.
+func TestLoadRefusesAManifestThatNamesSomethingOtherThanAFrame(t *testing.T) {
+	const id = "20260101-120000-a-session"
+	s := seed(t, id)
+	m, err := s.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Frames[0].File = "../../private.jpg"
+	if err := s.Save(m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Load(id); err == nil {
+		t.Error("Load accepted a frame named ../../private.jpg")
+	}
+}
+
+// --force replaces a copy, never a recording still being written here.
+func TestImportWillNotReplaceARecordingThatIsRunning(t *testing.T) {
+	s := newTestStore(t)
+	r, err := Start(s, StartOptions{Title: "Still going"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Write(Image{JPEG: testJPEG(t, 32, 32)})
+	defer func() { _, _ = r.Stop() }()
+
+	m, _ := json.Marshal(Manifest{Version: 2, ID: r.ID(), Frames: []FrameRecord{{Seq: 1, File: "000001.jpg"}}})
+	archive := zipOf(t, map[string]string{manifestFile: string(m), framesDir + "/000001.jpg": "jpeg"})
+	if _, err := Import(s, bytes.NewReader(archive), int64(len(archive)), true); err == nil {
+		t.Fatal("--force replaced a recording that is still running")
+	}
+	if _, err := os.Stat(filepath.Join(r.Dir(), liveFile)); err != nil {
+		t.Errorf("the running recording lost its marker: %v", err)
+	}
+}

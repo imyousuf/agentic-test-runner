@@ -167,3 +167,36 @@ func TestAServerWithNoSessionServesNoRecordingRoutes(t *testing.T) {
 		}
 	}
 }
+
+// A watch-only link decides nothing about the library: every route that would
+// change it answers 403, and the recording is still there, under its title.
+func TestViewOnlyChangesNothingInTheLibrary(t *testing.T) {
+	s, store := newTestServer(t, true)
+	const id = "20260831-142530-demo"
+	seed(t, store, id, "Demo")
+
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPost, "/api/record/start", `{"title":"x"}`},
+		{http.MethodPost, "/api/record/stop", ""},
+		{http.MethodPatch, "/api/recordings/" + id, `{"title":"renamed"}`},
+		{http.MethodDelete, "/api/recordings/" + id, ""},
+		{http.MethodPost, "/api/recordings/" + id + "/encode", ""},
+		{http.MethodPost, "/api/recordings/" + id + "/repair", ""},
+		{http.MethodPost, "/api/recordings/import", "not a zip"},
+	} {
+		if w := do(t, s, c.method, c.path, c.body); w.Code != http.StatusForbidden {
+			t.Errorf("view-only %s %s = %d, want 403. Body: %s", c.method, c.path, w.Code, w.Body.String())
+		}
+	}
+
+	m, err := store.Load(id)
+	if err != nil {
+		t.Fatalf("the recording is gone: %v", err)
+	}
+	if m.Title != "Demo" {
+		t.Errorf("title = %q, want it unchanged", m.Title)
+	}
+	if w := do(t, s, http.MethodGet, "/api/recordings/"+id, ""); w.Code != http.StatusOK {
+		t.Errorf("view-only GET = %d, want 200: watching is what it is for", w.Code)
+	}
+}

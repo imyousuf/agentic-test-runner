@@ -86,7 +86,7 @@ by accident.
 | `--foreground` | off | Hold the terminal and stop on Ctrl+C instead |
 | `--max-duration` | `30m` | The safety net. A caller that forgets to stop still terminates |
 | `--policy` | `follow` | `pin` records one tab and never pulls it to the front |
-| `--redact-query` | off | Strip the query string from every URL in the log |
+| `--redact-query` | off | Strip the query string and fragment from every URL the recording keeps: the log and the timeline |
 | `--encode` | `none` | `mp4` encodes when the recording stops |
 
 ## What a recording is

@@ -70,7 +70,15 @@ type Recorder struct {
 	limits  Limits
 	started time.Time
 
-	ch       chan job
+	ch chan job
+	// sendMu guards ch against being closed under a sender. The streamer
+	// hands a frame or a line over from its own goroutines, and one already
+	// on its way when Stop runs would otherwise send on a closed channel --
+	// which panics, select and default case or not, and takes the live view
+	// down for every viewer. Senders hold it for reading, and never block
+	// while they do; Stop takes it to close the channel.
+	sendMu   sync.RWMutex
+	shut     bool
 	done     chan struct{}
 	once     sync.Once
 	live     Live
@@ -225,6 +233,11 @@ func (r *Recorder) Dir() string { return r.dir }
 // Write queues one image. It never blocks and it never returns an error: a
 // frame that cannot be queued is counted as dropped.
 func (r *Recorder) Write(img Image) {
+	r.sendMu.RLock()
+	defer r.sendMu.RUnlock()
+	if r.shut {
+		return // after the recording ended, so not part of it
+	}
 	select {
 	case r.ch <- job{at: time.Now(), img: img}:
 	default:
@@ -241,6 +254,11 @@ func (r *Recorder) Write(img Image) {
 // Lines and frames share one queue so that they keep the order they happened
 // in, and so that one goroutine owns both journals.
 func (r *Recorder) Log(ev LogEvent) {
+	r.sendMu.RLock()
+	defer r.sendMu.RUnlock()
+	if r.shut {
+		return
+	}
 	select {
 	case r.ch <- job{at: time.Now(), log: &ev}:
 	default:
@@ -287,7 +305,10 @@ func (r *Recorder) Full() bool {
 func (r *Recorder) Stop() (*Manifest, error) {
 	r.once.Do(func() {
 		close(r.stopBeat)
+		r.sendMu.Lock()
+		r.shut = true
 		close(r.ch)
+		r.sendMu.Unlock()
 		<-r.done
 		r.result, r.resultErr = r.finish()
 		// The marker outlives a crash on purpose, so a clean stop has to take

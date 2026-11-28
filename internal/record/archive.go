@@ -206,6 +206,12 @@ func Import(s *Store, r io.ReaderAt, size int64, force bool) (ImportResult, erro
 	}
 
 	if force {
+		// Replacing is for a copy of the same recording, never for one that
+		// is still being written here: that would delete it from under its
+		// recorder, which Delete refuses for the same reason.
+		if _, running := readLive(dest); running {
+			return out, fmt.Errorf("%s is still being recorded here, so it cannot be replaced", id)
+		}
 		if err := os.RemoveAll(dest); err != nil {
 			return out, err
 		}
@@ -235,6 +241,9 @@ func archiveID(zr *zip.Reader) (string, error) {
 		}
 		if !ValidID(m.ID) {
 			return "", fmt.Errorf("the manifest claims the id %q, which is not one", m.ID)
+		}
+		if err := m.checkFrames(); err != nil {
+			return "", fmt.Errorf("the archive's manifest %w", err)
 		}
 		return m.ID, nil
 	}

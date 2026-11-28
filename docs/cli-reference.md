@@ -576,7 +576,7 @@ watches.
 | `--max-width <n>` | `1600` | Largest frame width |
 | `--fps <n>` | `20` | Target frame rate |
 | `--output`, `-o` | `~/.atr/recordings` | Where the page records to and reads recordings from |
-| `--redact-query` | `false` | Drop the query string from every URL in the recording's log |
+| `--redact-query` | `false` | Drop the query string and fragment from every URL a recording keeps |
 | `--change-threshold <f>` | `0.002` | Activity score the player treats as movement, 0 to 1 |
 | `--keep-every <d>` | `2s` | Write a frame of its own at least this often, even on a still page |
 | `--keep-all` | `false` | Write every frame to its own file |
@@ -654,7 +654,7 @@ atr record doctor                                  # will recording work here?
 | `--max-size <s>` | `1GB` | Stop at this size; `0` means no limit |
 | `--keep-last <d>` | none | Keep only the last part of the recording |
 | `--max-log-size <s>` | `20MB` | Cap the console and network log; `0` means no cap |
-| `--redact-query` | `false` | Drop the query string from every URL in the log |
+| `--redact-query` | `false` | Drop the query string and fragment from every URL a recording keeps |
 | `--encode <e>` | `none` | Encode when the recording stops: `none` or `mp4` |
 | `--quality <n>`, `--max-width <n>`, `--fps <n>` | `60`, `1600`, `10` | Frame quality, size and rate |
 | `--heartbeat <d>` | `5s` | Capture a frame after this much silence |

@@ -210,7 +210,29 @@ func (s *Store) Load(id string) (*Manifest, error) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("the manifest of %s is not valid JSON: %w", id, err)
 	}
+	if err := m.checkFrames(); err != nil {
+		return nil, fmt.Errorf("the manifest of %s %w", id, err)
+	}
 	return &m, nil
+}
+
+/*
+checkFrames refuses a manifest that names a frame file it could not have
+written.
+
+A manifest is not always ours: "atr record import" takes one out of an archive
+somebody sent. Its frame names go into a URL the player fetches and into the
+list ffmpeg reads, so "../../anything" would have the player call any route of
+the live view, and the encoder put any file the user can read into the MP4.
+The recorder only ever writes the one shape, so nothing else is accepted.
+*/
+func (m *Manifest) checkFrames() error {
+	for _, f := range m.Frames {
+		if !ValidFrameName(f.File) {
+			return fmt.Errorf("names a frame %q, which is not a frame file", f.File)
+		}
+	}
+	return nil
 }
 
 // Save writes the manifest of one recording.
@@ -272,9 +294,13 @@ func (s *Store) Repair(id string) (*Manifest, error) {
 		return nil, fmt.Errorf("%s has no frame to recover", id)
 	}
 
-	// Drop any tail entry whose file never reached the disk.
+	// Drop any tail entry whose file never reached the disk, and any that
+	// names something other than a frame file.
 	kept := frames[:0]
 	for _, f := range frames {
+		if !ValidFrameName(f.File) {
+			continue
+		}
 		if _, err := os.Stat(filepath.Join(dir, framesDir, f.File)); err == nil {
 			kept = append(kept, f)
 		}

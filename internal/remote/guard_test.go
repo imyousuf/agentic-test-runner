@@ -49,6 +49,8 @@ func TestARequestFromAnotherSiteIsRefused(t *testing.T) {
 		"marked cross-site":           {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors"},
 		"from another origin":         {"Origin": "https://evil.example"},
 		"from a sandboxed frame":      {"Origin": "null"},
+		"from another port":           {"Sec-Fetch-Site": "same-site", "Origin": "http://127.0.0.1:5173"},
+		"older, from another port":    {"Origin": "http://localhost:3000"},
 		"cross-site, claiming origin": {"Sec-Fetch-Site": "cross-site", "Origin": "http://127.0.0.1:7788"},
 	}
 	for name, headers := range cases {
@@ -80,7 +82,6 @@ func TestTheLiveViewsOwnPageIsServed(t *testing.T) {
 		"a fetch from the page":    {"Sec-Fetch-Site": "same-origin"},
 		"a POST from the page":     {"Sec-Fetch-Site": "same-origin", "Origin": "http://127.0.0.1:7788"},
 		"an older browser's POST":  {"Origin": "http://127.0.0.1:7788"},
-		"a page on another port":   {"Sec-Fetch-Site": "same-site", "Origin": "http://127.0.0.1:5173"},
 		"a client that is no page": {},
 		"typed in the address bar": {"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate"},
 	} {

@@ -324,6 +324,16 @@ func (s *Streamer) Select(id string) error {
 	return s.stream(chosen)
 }
 
+// cdpTimeout bounds a call to the browser made off the frame path. Chrome
+// can bring up a tab whose renderer answers nothing (see CLAUDE.md), and an
+// unbounded call to it holds whatever called it for good: here that is
+// streamMu, and with it every tab switch, or the watchdog.
+const cdpTimeout = 5 * time.Second
+
+// visibilityTimeout bounds asking one tab whether it is in front. It is asked
+// of every tab in turn, so one wedged tab must not cost the whole budget.
+const visibilityTimeout = 2 * time.Second
+
 // blankPage is what a new tab opens. It is the browser convention, and it
 // leaves the URL box as the next thing to use.
 const blankPage = "about:blank"
@@ -339,16 +349,19 @@ func (s *Streamer) NewPage(url string) error {
 	if err := s.viewOnly(); err != nil {
 		return err
 	}
+	if url == "" {
+		url = blankPage
+	}
+	url = resolveURL(url)
+	if err := navigable(url); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	browser := s.browser
 	s.mu.Unlock()
 	if browser == nil {
 		return fmt.Errorf("not attached")
 	}
-	if url == "" {
-		url = blankPage
-	}
-	url = resolveURL(url)
 
 	page, err := browser.Page(proto.TargetCreateTarget{URL: url})
 	if err != nil {
@@ -443,7 +456,7 @@ func (s *Streamer) ClosePage(id string) error {
 // frontMost prefers the visible tab, because only that one produces frames.
 func frontMost(pages rod.Pages) *rod.Page {
 	for _, p := range pages {
-		res, err := p.Eval(`() => document.visibilityState`)
+		res, err := p.Timeout(visibilityTimeout).Eval(`() => document.visibilityState`)
 		if err == nil && res.Value.Str() == "visible" {
 			return p
 		}
@@ -452,32 +465,60 @@ func frontMost(pages rod.Pages) *rod.Page {
 }
 
 func (s *Streamer) stream(page *rod.Page) error {
-	s.stop()
+	// stream() is reachable from the HTTP handler, the WebSocket dispatch and
+	// the watchdog at once. Without this, two callers interleave stop() and
+	// StartScreencast and leave s.page on one target with the stream on another
+	// -- and the stream they lost, with its tap, still feeding the sinks.
+	s.streamMu.Lock()
+	defer s.streamMu.Unlock()
 
-	// Chrome sends nothing for a background tab.
-	if err := (proto.PageBringToFront{}).Call(page); err != nil {
+	// Close may have run while this call waited for streamMu. Bail rather than
+	// bringing a tab to the front during shutdown.
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return fmt.Errorf("the live view is shutting down")
+	}
+
+	// Chrome sends nothing for a background tab, so the page has to come to the
+	// front. Do it before tearing the old stream down: if it fails, the viewer
+	// keeps the stream it had instead of being left with no page at all.
+	if err := (proto.PageBringToFront{}).Call(page.Timeout(cdpTimeout)); err != nil {
 		return fmt.Errorf("failed to bring the page to the front: %w", err)
 	}
+
+	s.stop()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	bound := page.Context(ctx)
 
 	s.mu.Lock()
-	s.page = bound
-	s.targetID = page.TargetID
-	s.cancel = cancel
 	s.seq = 0
-	s.lastAt = time.Now()
-	s.live = true
+	s.gen++
+	gen := s.gen
+	s.switching = true
 	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.switching = false
+		s.mu.Unlock()
+	}()
 
-	// The tap rides the same bound page, so it starts with the stream and dies
-	// with it. A tab switch therefore moves the log along with the pixels.
-	s.startTap(bound, string(page.TargetID))
-	// The same for what a person or an agent does. Detached first, or a tab
-	// switch would leave the previous page's binding behind.
-	s.stopActions()
-	s.startActions(bound, string(page.TargetID))
+	fail := func(err error) error {
+		cancel()
+		s.publishStatus(false)
+		return err
+	}
+
+	// The subscription below runs on this goroutine (see the Browser
+	// Concurrency Invariants in CLAUDE.md), and enables the Page domain itself
+	// when it is not on yet -- with no deadline, so on a wedged renderer it
+	// would hold streamMu, and every tab switch, for good. Enabled here first,
+	// bounded, so the subscription finds it on.
+	if err := (proto.PageEnable{}).Call(bound.Timeout(cdpTimeout)); err != nil {
+		return fail(fmt.Errorf("failed to reach the page: %w", err))
+	}
 
 	go bound.EachEvent(func(e *proto.PageScreencastFrame) {
 		// Acknowledge at once. Chrome stops the stream without this, and it
@@ -485,6 +526,12 @@ func (s *Streamer) stream(page *rod.Page) error {
 		_ = proto.PageScreencastFrameAck{SessionID: e.SessionID}.Call(bound)
 
 		s.mu.Lock()
+		if s.gen != gen {
+			// A frame from a stream that has already been replaced. Writing
+			// here would resurrect live and overwrite the new tab's last frame.
+			s.mu.Unlock()
+			return
+		}
 		s.seq++
 		seq := s.seq
 		s.lastAt = time.Now()
@@ -507,10 +554,20 @@ func (s *Streamer) stream(page *rod.Page) error {
 			frame.ScrollY = md.ScrollOffsetY
 		}
 		s.mu.Lock()
+		if s.gen != gen {
+			s.mu.Unlock()
+			return
+		}
 		s.last = frame
 		s.mu.Unlock()
 		s.emit(frame)
 	})()
+
+	// Before the commit below, so a failure takes the same rollback path as the
+	// screencast rather than leaving committed state behind.
+	if err := s.interceptDrags(bound, gen); err != nil {
+		return fail(err)
+	}
 
 	everyNth := int(math.Max(1, math.Round(60/float64(s.opts.FPS))))
 	q, mw, mh := s.opts.Quality, s.opts.MaxWidth, s.opts.MaxWidth*2
@@ -520,23 +577,44 @@ func (s *Streamer) stream(page *rod.Page) error {
 		MaxWidth:      &mw,
 		MaxHeight:     &mh,
 		EveryNthFrame: &everyNth,
-	}).Call(bound); err != nil {
-		cancel()
-		return fmt.Errorf("failed to start the screencast: %w", err)
+	}).Call(bound.Timeout(cdpTimeout)); err != nil {
+		return fail(fmt.Errorf("failed to start the screencast: %w", err))
 	}
+
+	// Publish only once the stream is actually running. Committing earlier left
+	// a cancelled page behind that still reported streaming: true.
+	//
+	// Re-check closed in the same critical section: Close may have run while
+	// this call was inside a CDP round trip, and committing afterwards would
+	// leave a live screencast nobody owns.
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = proto.PageStopScreencast{}.Call(bound.Timeout(cdpTimeout))
+		cancel()
+		return fmt.Errorf("the live view is shutting down")
+	}
+	s.page = bound
+	s.targetID = page.TargetID
+	s.cancel = cancel
+	s.lastAt = time.Now()
+	s.live = true
+	s.mu.Unlock()
+
+	// The tap rides the same bound page, so it starts with the stream and dies
+	// with it. A tab switch therefore moves the log along with the pixels.
+	s.startTap(bound, string(page.TargetID))
+	// The same for what a person or an agent does. Off this goroutine: it is
+	// worth less than the picture, and needs the renderer to answer.
+	go s.startActions(page, gen)
 
 	s.publishPages()
 
-	// Send one image at once and mark the stream healthy. A still page emits
-	// no frame, so without this the viewer would keep the stall banner and an
-	// empty canvas after every tab switch.
+	// Send one image at once. A still page emits no frame, so without this the
+	// viewer would keep an empty canvas after every tab switch.
 	if frame, err := s.Snapshot(); err == nil {
 		s.emit(frame)
 	}
-	s.mu.Lock()
-	s.live = true
-	s.lastAt = time.Now()
-	s.mu.Unlock()
 	s.publishStatus(true)
 
 	return nil
@@ -549,15 +627,20 @@ func (s *Streamer) stop() {
 	s.cancel = nil
 	s.page = nil
 	// Clearing live matters: without it a stream() that fails after stop()
-	// leaves Live() reporting true with no page behind it.
+	// leaves Live() reporting true with no page behind it. And a new
+	// generation, so a frame of the stopped stream still on its way cannot set
+	// it again.
 	s.live = false
+	s.gen++
 	// A drag belongs to the page it started on. Carrying it to the next tab
 	// would drop its payload somewhere the user never dragged it.
 	s.drag = nil
 	s.mu.Unlock()
 
+	// The capture's bindings are removed while the page can still be asked to.
+	s.stopActions()
 	if page != nil {
-		_ = proto.PageStopScreencast{}.Call(page)
+		_ = proto.PageStopScreencast{}.Call(page.Timeout(cdpTimeout))
 	}
 	if cancel != nil {
 		cancel()
@@ -567,6 +650,9 @@ func (s *Streamer) stop() {
 // Close releases the stream. It never closes the browser, because the browser
 // belongs to ATR, not to this viewer.
 func (s *Streamer) Close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
 	s.stop()
 }
 
@@ -578,6 +664,9 @@ func (s *Streamer) Watch(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
+	// retries paces the recovery attempts below.
+	retries := 0
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -588,11 +677,43 @@ func (s *Streamer) Watch(ctx context.Context) {
 			idle := time.Since(s.lastAt)
 			live := s.live
 			policy := s.policy
+			current := s.targetID
+			switching := s.switching
+			closed := s.closed
+			browser := s.browser
 			s.mu.Unlock()
 
+			if closed {
+				return
+			}
+
+			// No page is selected. That is either an ordinary tab switch in
+			// flight, which must be left alone, or an earlier attempt that
+			// failed, which is worth recovering from.
 			if page == nil {
+				if switching {
+					continue
+				}
+				if live {
+					s.mu.Lock()
+					s.live = false
+					s.mu.Unlock()
+					s.publishStatus(false)
+				}
+				// Recover regardless of policy: "hold" holds a tab, and there
+				// is no tab to hold here. Back off so a browser that refuses to
+				// focus is not hammered with Pages() plus an Eval per tab every
+				// second, forever.
+				retries++
+				if retries <= 1 || retries%(1<<min(retries-1, 5)) == 0 {
+					if err := s.Select(""); err == nil {
+						retries = 0
+					}
+				}
 				continue
 			}
+			retries = 0
+
 			s.pollPages()
 			if idle < 2*time.Second {
 				continue
@@ -600,7 +721,7 @@ func (s *Streamer) Watch(ctx context.Context) {
 
 			// A static page is legitimately silent. Only report a stall when
 			// the page is no longer the visible one.
-			res, err := page.Eval(`() => document.visibilityState`)
+			res, err := page.Timeout(cdpTimeout).Eval(`() => document.visibilityState`)
 			visible := err == nil && res.Value.Str() == "visible"
 			if visible {
 				continue
@@ -613,25 +734,37 @@ func (s *Streamer) Watch(ctx context.Context) {
 				s.publishStatus(false)
 			}
 
+			if browser == nil {
+				continue
+			}
+			pages, perr := browser.Pages()
+			if perr != nil || len(pages) == 0 {
+				continue
+			}
+			// The streamed tab has closed -- the agent closed it. Every policy
+			// moves on then: "pin" and "hold" keep a tab, and there is no tab
+			// left to keep. Staying would leave the view on a dead session for
+			// good.
+			gone := true
+			for _, p := range pages {
+				if p.TargetID == current {
+					gone = false
+				}
+			}
+			if gone {
+				_ = s.Select("")
+				continue
+			}
+
 			switch policy {
 			case "hold":
-				_ = (proto.PageBringToFront{}).Call(page)
+				_ = (proto.PageBringToFront{}).Call(page.Timeout(cdpTimeout))
 			case "pin":
 				// Stay on this tab and never fight for the foreground. The
 				// heartbeat keeps supplying frames while the tab is hidden.
 			case "follow":
-				s.mu.Lock()
-				browser := s.browser
-				s.mu.Unlock()
-				if browser == nil {
-					continue
-				}
-				pages, err := browser.Pages()
-				if err != nil || len(pages) == 0 {
-					continue
-				}
 				front := frontMost(pages)
-				if front.TargetID != s.targetID {
+				if front.TargetID != current {
 					_ = s.stream(front)
 				}
 			}
@@ -712,13 +845,16 @@ func (s *Streamer) Navigate(url string) error {
 	if err := s.viewOnly(); err != nil {
 		return err
 	}
+	url = resolveURL(url)
+	if err := navigable(url); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	page := s.page
 	s.mu.Unlock()
 	if page == nil {
 		return fmt.Errorf("no page is selected")
 	}
-	url = resolveURL(url)
 	if err := page.Navigate(url); err != nil {
 		return fmt.Errorf("failed to navigate: %w", err)
 	}
@@ -782,10 +918,14 @@ func (s *Streamer) LastFrame() *Frame {
 // joins a page which is already still would otherwise wait at a blank canvas
 // until something moved.
 func (s *Streamer) Snapshot() (*Frame, error) {
-	page := s.CurrentPage()
+	s.mu.Lock()
+	page := s.page
+	gen := s.gen
+	s.mu.Unlock()
 	if page == nil {
 		return nil, fmt.Errorf("no page is selected")
 	}
+	page = page.Timeout(cdpTimeout)
 
 	quality := s.opts.Quality
 	shot, err := (proto.PageCaptureScreenshot{
@@ -807,11 +947,15 @@ func (s *Streamer) Snapshot() (*Frame, error) {
 	}
 
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen != gen {
+		// The tab changed while this was being taken. It is a picture of the
+		// tab the viewer has left.
+		return nil, fmt.Errorf("the tab changed")
+	}
 	s.seq++
 	frame.Seq = s.seq
 	s.last = frame
-	s.mu.Unlock()
-
 	return frame, nil
 }
 

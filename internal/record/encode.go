@@ -54,7 +54,10 @@ func EncodeWith(ctx context.Context, s *Store, id string, opts EncodeOptions) (s
 
 	cmd := exec.CommandContext(ctx, "ffmpeg",
 		"-hide_banner", "-loglevel", "error", "-y",
-		"-f", "concat", "-safe", "0", "-i", listPath,
+		// Safe mode, the default: every entry is a relative frames/NNNNNN.jpg,
+		// and the demuxer refuses anything else -- an absolute path, "..", a
+		// protocol -- should a manifest ever slip one through.
+		"-f", "concat", "-i", listPath,
 		"-vf", filter,
 		"-fps_mode", "vfr",
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "28",

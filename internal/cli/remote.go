@@ -148,6 +148,15 @@ Examples:
 			case err := <-errCh:
 				return fmt.Errorf("the live view server stopped: %w", err)
 			case <-ctx.Done():
+				// A recording started from the page ends with the server, and
+				// gets its manifest on the way: without one it is not playable
+				// until somebody runs "atr record repair". A systemctl restart
+				// lands here too.
+				if session != nil && session.Active() {
+					if m, err := session.Stop(); err == nil {
+						fmt.Printf("\nStopped recording %s: %d frames\n", m.ID, len(m.Frames))
+					}
+				}
 				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				_ = httpServer.Shutdown(shutdownCtx)
@@ -167,7 +176,7 @@ Examples:
 	cmd.Flags().StringVarP(&output, "output", "o", "",
 		"Recordings directory (default: ~/.atr/recordings)")
 	cmd.Flags().BoolVar(&redactQ, "redact-query", false,
-		"Drop the query string from every URL in the log")
+		"Drop the query string and fragment from every URL a recording keeps")
 	addChangeFlags(cmd)
 
 	cmd.AddCommand(newRemoteSetupCmd())
@@ -211,7 +220,9 @@ Examples:
 				fmt.Printf("  File:      %s\n", path)
 				fmt.Printf("  Installed: %t\n", installed)
 				fmt.Printf("  Running:   %t\n", running)
-				fmt.Printf("  URL:       http://%s:%d/\n", bind, port)
+				if installed {
+					fmt.Printf("  URL:       %s\n", remote.InstalledURL(path))
+				}
 				return nil
 
 			case uninstall:
@@ -224,6 +235,15 @@ Examples:
 				return nil
 			}
 
+			// The service outlives this terminal, so this is the one time
+			// anybody reads a warning about it: the running service's own
+			// goes to the journal.
+			if !isLoopback(bind) {
+				fmt.Fprintf(os.Stderr,
+					"Warning: the service will listen on %s with no authentication, and keep "+
+						"doing so after a reboot. Anyone who can reach port %d gets full control "+
+						"of the browser and everything it is logged in to.\n", bind, port)
+			}
 			result, err := remote.Setup(remote.SetupOptions{Port: port, Bind: bind, FPS: fps})
 			if err != nil {
 				return err

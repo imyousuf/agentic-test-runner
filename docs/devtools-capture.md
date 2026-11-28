@@ -315,7 +315,7 @@ internal/remote/devtools_test.go
 internal/record/devtools.go        the journal writer and its limits
 internal/record/devtools_test.go
 web/src/DevTools.tsx               the dock
-web/src/devtools.ts                the join on reqId, and the filters
+web/src/devtoolsModel.ts           the join on reqId, and the filters
 ```
 
 **Changed**

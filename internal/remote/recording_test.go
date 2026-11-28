@@ -2,8 +2,11 @@ package remote
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/jpeg"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/imyousuf/agentic-test-runner/internal/record"
@@ -34,7 +37,7 @@ func TestTheSinkMarksATabChangeAndANavigation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink := NewRecorderSink(rec)
+	sink := NewRecorderSink(rec, false)
 	sink.Frame(&Frame{JPEG: testJPEG(t)})
 
 	sink.Text(pagesMsg("A1", "https://example.test/one"))
@@ -72,3 +75,70 @@ type actorSink struct{ acts []Action }
 func (a *actorSink) Frame(*Frame)      {}
 func (a *actorSink) Text([]byte)       {}
 func (a *actorSink) Action(act Action) { a.acts = append(a.acts, act) }
+
+// --redact-query covers the timeline as well as the log. A navigation mark
+// carries the page's URL, and the manifest that holds it says redactQuery.
+func TestTheSinkRedactsTheURLsItMarks(t *testing.T) {
+	store, err := record.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := record.Start(store, record.StartOptions{Title: "redacted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := NewRecorderSink(rec, true)
+	sink.Frame(&Frame{JPEG: testJPEG(t)})
+	sink.Text(pagesMsg("A1", "https://example.test/one?token=s3cret"))
+	sink.Text(pagesMsg("A1", "https://example.test/cb#access_token=s3cret"))
+
+	m, err := rec.Stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Events) != 2 {
+		t.Fatalf("events = %+v, want a tab and a nav", m.Events)
+	}
+	for _, ev := range m.Events {
+		if strings.Contains(ev.URL, "s3cret") {
+			t.Errorf("%s mark kept %q", ev.T, ev.URL)
+		}
+	}
+	if got := m.Events[0].URL; got != "https://example.test/one?…" {
+		t.Errorf("tab mark = %q", got)
+	}
+}
+
+// The tab poll writes the sink's tab while the screencast and the binding read
+// it. go test -race is what checks this.
+func TestTheSinkIsSafeAcrossGoroutines(t *testing.T) {
+	store, err := record.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := record.Start(store, record.StartOptions{Title: "racing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := NewRecorderSink(rec, false)
+	img := testJPEG(t)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			sink.Text(pagesMsg(fmt.Sprintf("T%d", i%3), fmt.Sprintf("https://example.test/%d", i)))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			sink.Frame(&Frame{JPEG: img})
+			sink.Action(Action{Kind: "click"})
+		}
+	}()
+	wg.Wait()
+	if _, err := rec.Stop(); err != nil {
+		t.Fatal(err)
+	}
+}

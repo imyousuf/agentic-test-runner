@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -30,6 +32,10 @@ type SetupResult struct {
 }
 
 const serviceName = "atr-remote"
+
+// systemctl is the service manager setup drives. A variable so a test can
+// write a unit without reloading, or enabling anything in, the real session.
+var systemctl = "systemctl"
 
 func atrDir() (string, error) {
 	home, err := os.UserHomeDir()
@@ -107,7 +113,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart="%s" remote --port %d --bind %s --fps %d
+ExecStart=%s remote --port %d --bind %s --fps %d
 Restart=always
 # "atr remote setup" installs no browser by design, so "no browser running" is the
 # normal state right after install and the unit will exit until one appears.
@@ -116,13 +122,13 @@ RestartSec=15
 
 [Install]
 WantedBy=default.target
-`, binary, opts.Port, opts.Bind, opts.FPS)
+`, systemdQuote(binary), opts.Port, systemdQuote(opts.Bind), opts.FPS)
 
 	if err := os.WriteFile(servicePath, []byte(unit), 0o644); err != nil {
 		return fmt.Errorf("failed to write %s: %w", servicePath, err)
 	}
 
-	if _, err := exec.LookPath("systemctl"); err != nil {
+	if _, err := exec.LookPath(systemctl); err != nil {
 		result.Notes = append(result.Notes,
 			"systemctl was not found. Start the live view yourself with \"atr remote\".")
 		return nil
@@ -131,7 +137,7 @@ WantedBy=default.target
 		{"--user", "daemon-reload"},
 		{"--user", "enable", "--now", serviceName + ".service"},
 	} {
-		if out, err := exec.Command("systemctl", args...).CombinedOutput(); err != nil {
+		if out, err := exec.Command(systemctl, args...).CombinedOutput(); err != nil {
 			return fmt.Errorf("systemctl %s failed: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
 		}
 	}
@@ -144,6 +150,14 @@ WantedBy=default.target
 				"    sudo loginctl enable-linger "+currentUser())
 	}
 	return nil
+}
+
+// systemdQuote makes a value one argument of ExecStart. systemd reads % as a
+// specifier and splits on spaces, so a binary under "~/my tools/50%" would
+// otherwise run something else, or nothing.
+func systemdQuote(v string) string {
+	v = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(v)
+	return `"` + v + `"`
 }
 
 // currentUser prefers os/user over $USER, which is empty under cron, in
@@ -215,8 +229,26 @@ func setupLaunchd(servicePath, binary string, opts SetupOptions, result *SetupRe
 	return nil
 }
 
-// Uninstall removes the service. It keeps the token, so a later setup gives
-// the same URL.
+// InstalledURL reads the address the installed service listens on out of its
+// file, which is what --check reports: the service's, not the flags'.
+func InstalledURL(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "unknown"
+	}
+	text := string(data)
+	value := func(flag, fallback string) string {
+		// "--flag value" in a unit, "<string>--flag</string> <string>value</string>" in a plist.
+		re := regexp.MustCompile(regexp.QuoteMeta(flag) + `(?:</string>\s*<string>|\s+)"?([^"<\s]+)`)
+		if m := re.FindStringSubmatch(text); m != nil {
+			return m[1]
+		}
+		return fallback
+	}
+	return fmt.Sprintf("http://%s/", net.JoinHostPort(value("--bind", "127.0.0.1"), value("--port", "7788")))
+}
+
+// Uninstall removes the service.
 func Uninstall() (string, error) {
 	servicePath, err := ServicePath()
 	if err != nil {

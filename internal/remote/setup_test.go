@@ -26,14 +26,7 @@ func TestXMLEscapeProtectsThePlist(t *testing.T) {
 // one -- a stale ATR_REMOTE_TOKEN in a unit file would be a credential that
 // looks live and is not.
 func TestTheServiceCarriesNoToken(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, serviceName+".service")
-	result := &SetupResult{}
-	if err := setupSystemd(path, "/usr/local/bin/atr",
-		SetupOptions{Port: 7788, Bind: "127.0.0.1", FPS: 20}, result); err != nil {
-		// systemctl is absent in a test container; the unit is written first.
-		t.Logf("setupSystemd reported %v (the unit is what matters here)", err)
-	}
+	path := writeTestUnit(t, "/usr/local/bin/atr", "127.0.0.1")
 	unit, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("no unit written: %v", err)
@@ -42,5 +35,37 @@ func TestTheServiceCarriesNoToken(t *testing.T) {
 		if strings.Contains(string(unit), bad) {
 			t.Errorf("the unit still mentions %q:\n%s", bad, unit)
 		}
+	}
+}
+
+// writeTestUnit writes a unit as setup would, with no service manager to tell:
+// a test must not reload, or enable anything in, the session it runs in.
+func writeTestUnit(t *testing.T, binary, bind string) string {
+	t.Helper()
+	old := systemctl
+	systemctl = "atr-test-no-systemctl"
+	t.Cleanup(func() { systemctl = old })
+
+	path := filepath.Join(t.TempDir(), serviceName+".service")
+	if err := setupSystemd(path, binary,
+		SetupOptions{Port: 7788, Bind: bind, FPS: 20}, &SetupResult{}); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// systemd reads % as a specifier and splits ExecStart on spaces, so a binary
+// under a path with either has to be quoted and escaped to run at all.
+func TestTheUnitQuotesTheBinaryPath(t *testing.T) {
+	path := writeTestUnit(t, "/home/a b/50%/atr", "127.0.0.1")
+	unit, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `ExecStart="/home/a b/50%%/atr" remote --port 7788 --bind "127.0.0.1" --fps 20`; !strings.Contains(string(unit), want) {
+		t.Errorf("the unit does not carry %s:\n%s", want, unit)
+	}
+	if got := InstalledURL(path); got != "http://127.0.0.1:7788/" {
+		t.Errorf("InstalledURL = %q", got)
 	}
 }

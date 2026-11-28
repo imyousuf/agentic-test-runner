@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -300,4 +301,46 @@ func TestStartNeedsATitle(t *testing.T) {
 		t.Errorf("id %q does not carry the title", rec.ID())
 	}
 	_, _ = rec.Stop()
+}
+
+// A frame or a line can be on its way when the recording stops: the streamer
+// hands them over from its own goroutines. That used to send on a closed
+// channel, which panics and takes the live view down for every viewer.
+func TestAFrameThatArrivesWhileStoppingIsDropped(t *testing.T) {
+	s := newTestStore(t)
+	r, err := Start(s, StartOptions{Title: "Stopping"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := Image{JPEG: testJPEG(t, 32, 32)}
+	r.Write(img)
+
+	var wg sync.WaitGroup
+	quit := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-quit:
+					return
+				default:
+					r.Write(img)
+					r.Log(LogEvent{T: LogConsole, Text: "late"})
+				}
+			}
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	if _, err := r.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(quit)
+	wg.Wait()
+
+	// And after it, nothing happens at all.
+	r.Write(img)
+	r.Log(LogEvent{T: LogConsole, Text: "later"})
 }

@@ -33,16 +33,26 @@ func (s *Server) registerRecording(mux *http.ServeMux) {
 	mux.HandleFunc("/api/recordings/", s.handleRecording)
 }
 
+// refuseViewOnly answers a request that would change the library or a
+// recording, when this server is view-only. A link that can only watch does
+// not decide what is kept on the disk of whoever runs the server: it records
+// nothing, imports nothing, and stops, renames, deletes, encodes and repairs
+// nothing either.
+func (s *Server) refuseViewOnly(w http.ResponseWriter, what string) bool {
+	if !s.viewOnly {
+		return false
+	}
+	writeJSON(w, http.StatusForbidden,
+		map[string]string{"error": "this live view is view-only, so it cannot " + what})
+	return true
+}
+
 func (s *Server) handleRecordStart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "use POST"})
 		return
 	}
-	// A view-only server never records. Somebody who cannot click also cannot
-	// decide to put the screen on the disk.
-	if s.viewOnly {
-		writeJSON(w, http.StatusForbidden,
-			map[string]string{"error": "this live view is view-only, so it cannot record"})
+	if s.refuseViewOnly(w, "record") {
 		return
 	}
 
@@ -71,6 +81,9 @@ func (s *Server) handleRecordStart(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRecordStop(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "use POST"})
+		return
+	}
+	if s.refuseViewOnly(w, "stop a recording") {
 		return
 	}
 	m, err := s.session.Stop()
@@ -103,9 +116,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "use POST"})
 		return
 	}
-	if s.viewOnly {
-		writeJSON(w, http.StatusForbidden,
-			map[string]string{"error": "this live view is view-only, so it cannot import"})
+	if s.refuseViewOnly(w, "import") {
 		return
 	}
 
@@ -172,6 +183,9 @@ func (s *Server) handleRecording(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, http.StatusOK, m)
 		case http.MethodPatch:
+			if s.refuseViewOnly(w, "rename a recording") {
+				return
+			}
 			var body struct {
 				Title string `json:"title"`
 			}
@@ -185,6 +199,9 @@ func (s *Server) handleRecording(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		case http.MethodDelete:
+			if s.refuseViewOnly(w, "delete a recording") {
+				return
+			}
 			if s.session.Active() && s.session.Status().ID == id {
 				writeJSON(w, http.StatusConflict,
 					map[string]string{"error": "that recording is still running"})
@@ -247,6 +264,9 @@ func (s *Server) handleRecording(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "use POST"})
 			return
 		}
+		if s.refuseViewOnly(w, "encode a recording") {
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 		defer cancel()
 		if _, err := record.Encode(ctx, store, id); err != nil {
@@ -258,6 +278,9 @@ func (s *Server) handleRecording(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 2 && parts[1] == "repair":
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "use POST"})
+			return
+		}
+		if s.refuseViewOnly(w, "repair a recording") {
 			return
 		}
 		m, err := store.Repair(id)

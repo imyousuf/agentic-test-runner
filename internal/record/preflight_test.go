@@ -3,6 +3,7 @@ package record
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -28,8 +29,11 @@ func TestMissingErrorSaysWhyAndHowToFixIt(t *testing.T) {
 }
 
 func TestTheHostPlatformFixComesFirst(t *testing.T) {
+	// The fix ahead of the host's own names a platform that is never the
+	// host. It used to be "windows", which on Windows is the host too, and
+	// then the order the fixes came in was already right.
 	fixes := orderFixes([]Fix{
-		{Platform: "windows", Command: "w"},
+		{Platform: "plan9", Command: "w"},
 		{Platform: hostPlatform(), Command: "mine"},
 		{Platform: "macos", Command: "m"},
 	})
@@ -42,6 +46,11 @@ func TestTheHostPlatformFixComesFirst(t *testing.T) {
 }
 
 func TestPreflightFailsOnAnUnwritableDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Go ignores the mode on Windows, and a read-only directory there
+		// still takes new files. The test below covers every platform.
+		t.Skip("directory permission bits mean nothing on Windows")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root can write anywhere")
 	}
@@ -86,5 +95,21 @@ func TestAWarningDoesNotFailPreflight(t *testing.T) {
 	}
 	if err := FirstError(checks); err != nil {
 		t.Errorf("a warning failed the preflight: %v", err)
+	}
+}
+
+// A recordings directory that cannot be made fails on every platform: here its
+// parent is a file.
+func TestPreflightFailsWhenTheDirectoryCannotBeMade(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "a-file")
+	if err := os.WriteFile(parent, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := FirstError(Preflight{Root: filepath.Join(parent, "recordings"), Pages: 1}.Run())
+	if err == nil {
+		t.Fatal("Preflight passed on a directory it cannot create")
+	}
+	if !strings.Contains(err.Error(), "--output") {
+		t.Errorf("the error should offer --output:\n%v", err)
 	}
 }

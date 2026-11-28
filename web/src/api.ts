@@ -68,7 +68,11 @@ export const api = {
       r.ok ? r.text() : '',
     ),
 
-  frameURL: (id: string, file: string) => `/api/recordings/${id}/frames/${file}`,
+  // Encoded: the name comes from a manifest, and an imported one is somebody
+  // else's. The server refuses a name that is not a frame file; this keeps
+  // one from ever being read as a path, a query or another route.
+  frameURL: (id: string, file: string) =>
+    `/api/recordings/${encodeURIComponent(id)}/frames/${encodeURIComponent(file)}`,
 
   mp4URL: (id: string) => `/api/recordings/${id}/recording.mp4`,
 

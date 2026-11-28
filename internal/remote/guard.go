@@ -63,17 +63,21 @@ func hostAllowed(hostport string) bool {
 	return host == "localhost" || strings.HasSuffix(host, ".localhost")
 }
 
-// crossSite reports whether the browser says r came from a page on another
-// site. A browser marks every request with Sec-Fetch-Site; an older one that
-// does not still sends Origin with anything other than a GET.
+// crossSite reports whether the browser says r came from a page other than
+// the live view's own. A browser marks every request with Sec-Fetch-Site; an
+// older one that does not still sends Origin with anything other than a GET.
+//
+// "same-site" is refused as well: it is another port on this host, which is
+// any development server -- including the application the agent is testing,
+// in the very browser this would hand it.
 func crossSite(r *http.Request) bool {
 	switch r.Header.Get("Sec-Fetch-Site") {
-	case "cross-site":
-		return true
-	case "same-origin", "same-site", "none":
+	case "same-origin", "none":
 		return false
+	case "":
+		return r.Header.Get("Origin") != "" && !originAllowed(r)
 	}
-	return r.Header.Get("Origin") != "" && !originAllowed(r)
+	return true
 }
 
 // openingThePage reports whether r is the browser opening the live view
@@ -85,9 +89,14 @@ func openingThePage(r *http.Request) bool {
 		!strings.HasPrefix(r.URL.Path, "/api/")
 }
 
-// originAllowed reports whether the page r came from may drive the browser:
-// this server's own page, or one on a loopback address. A request with no
-// Origin is not from a page at all.
+// originAllowed reports whether the page r came from may drive the browser,
+// which only the live view's own page may: the same scheme-less host and port
+// the request names, which guard has already held to an address or localhost.
+// A request with no Origin is not from a page at all.
+//
+// Same-origin rather than "any loopback page": another port on this host is
+// another application. It also lets a view reached by its LAN address, under
+// --bind 0.0.0.0, open its own socket.
 func originAllowed(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
@@ -97,13 +106,5 @@ func originAllowed(r *http.Request) bool {
 	if err != nil || u.Host == "" {
 		return false // includes "null", from a sandboxed frame or a file
 	}
-	if strings.EqualFold(u.Host, r.Host) {
-		return true
-	}
-	host := u.Hostname()
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return strings.EqualFold(u.Host, r.Host)
 }

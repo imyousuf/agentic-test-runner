@@ -1,6 +1,8 @@
 package remote
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -125,13 +127,22 @@ func TestTheHubKeepsABacklogForALateViewer(t *testing.T) {
 	if h.Backlog() != nil {
 		t.Fatal("a hub that has heard nothing offered a backlog")
 	}
-	for i := 0; i < logRing+50; i++ {
-		h.Log(record.LogEvent{T: record.LogConsole, Text: "x"})
+	for i := 0; i < 3*logRing+50; i++ {
+		h.Log(record.LogEvent{T: record.LogConsole, Text: fmt.Sprint(i)})
 	}
-	if got := len(h.recent); got != logRing {
-		t.Errorf("the ring holds %d rows, want %d", got, logRing)
+	if got := len(h.recent); got >= 2*logRing {
+		t.Errorf("the ring holds %d rows, want fewer than %d", got, 2*logRing)
 	}
-	if h.Backlog() == nil {
-		t.Error("the hub has rows but offered no backlog")
+	var backlog struct {
+		Rows []record.LogEvent `json:"rows"`
+	}
+	if err := json.Unmarshal(h.Backlog(), &backlog); err != nil {
+		t.Fatal(err)
+	}
+	if len(backlog.Rows) != logRing {
+		t.Errorf("the backlog holds %d rows, want %d", len(backlog.Rows), logRing)
+	}
+	if last := backlog.Rows[len(backlog.Rows)-1].Text; last != fmt.Sprint(3*logRing+49) {
+		t.Errorf("the backlog ends at %q, want the newest line", last)
 	}
 }

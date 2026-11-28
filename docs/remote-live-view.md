@@ -65,8 +65,6 @@ and the JPEG encoding.
         │        no
         ├─▶ ~/.atr/browser.state          ── has cdp_endpoint ─▶ use it
         │        no
-        ├─▶ --start given?                ── yes ─▶ launch a browser, owned = true
-        │        no
         └─▶ exit with advice: "run atr browser start first"
                  │
                  ▼
@@ -191,13 +189,13 @@ atr remote [flags]
 | `--port` | `7788` | The HTTP port. |
 | `--bind` | `127.0.0.1` | The listen address. |
 | `--attach` | discovered | A CDP endpoint. |
-| `--start` | `false` | Launch a browser when none runs. |
 | `--view-only` | `false` | Drop all input on the server. |
-| `--quality` | `auto` | JPEG quality, 1 to 100, or `auto`. |
+| `--quality` | `60` | JPEG quality, 1 to 100. |
 | `--max-width` | `1600` | The largest frame width. |
 | `--fps` | `20` | The target frame rate. It sets `everyNthFrame`. |
-| `--open` | `false` | Open the page in the local browser. |
 | `--output` | `~/.atr/recordings` | Where the page reads and writes recordings. |
+| `--redact-query` | `false` | Drop the query string and fragment from every URL a recording keeps. |
+| `--change-threshold`, `--keep-every`, `--keep-all` | | The activity detector, as for `atr record start`. |
 
 Output:
 
@@ -410,8 +408,9 @@ The boundary is now where the process can be reached from:
   read every answer -- the tabs, the frames, the devtools log. An address, or
   `localhost`, is a name no other site can take.
 - Refuse a request that the viewer's browser says another site made
-  (`Sec-Fetch-Site: cross-site`, or an `Origin` that is neither this server
-  nor loopback). A page on any site can send the browser at 127.0.0.1 even
+  (`Sec-Fetch-Site` other than `same-origin`, or an `Origin` other than the
+  live view's own -- another port on this host is another application, and
+  counts as another site). A page on any site can send the browser at 127.0.0.1 even
   though it is not shown the answer, and that is enough to navigate the browser
   or to start, stop or delete a recording. Following a link to the live view is
   still allowed: it is a navigation, and carries nothing back. The routes that
@@ -420,10 +419,15 @@ The boundary is now where the process can be reached from:
   page.
 - Check the `Origin` header on the upgrade too, so a page on another origin
   cannot open the socket from a browser that can reach the port.
+- Open only `http` and `https` pages, and the blank page of a new tab. A
+  `javascript:` URL would run its script in whatever the tab shows, with that
+  site's cookies; `file:` would read the disk of the machine the browser runs
+  on.
 - `--view-only` refuses *input to the page* -- mouse, wheel, key, text, and
   navigate -- in the `Streamer`, so the REST endpoints and the WebSocket both
-  inherit it rather than each keeping their own list. It is now the only guard
-  inside ATR.
+  inherit it rather than each keeping their own list. It also refuses every
+  change to the recordings: starting, stopping, importing, renaming, deleting,
+  encoding and repairing one.
 - Switching the streamed tab and setting the foreground policy are viewer
   controls and remain available in view-only mode. Selecting a tab does call
   `Page.bringToFront`, so a read-only viewer can still change which tab is in

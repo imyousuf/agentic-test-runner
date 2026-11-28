@@ -159,8 +159,11 @@ func (h *Hub) Text(msg []byte) {
 func (h *Hub) Log(ev record.LogEvent) {
 	h.logMu.Lock()
 	h.recent = append(h.recent, ev)
-	if n := len(h.recent) - logRing; n > 0 {
-		h.recent = append(h.recent[:0], h.recent[n:]...)
+	// Trimmed once it reaches twice the ring, not on every line past it: a
+	// busy page logs hundreds of lines a second, and moving the whole ring
+	// for each one is most of what the tap would then spend its time on.
+	if len(h.recent) >= 2*logRing {
+		h.recent = append(h.recent[:0], h.recent[len(h.recent)-logRing:]...)
 	}
 	h.logMu.Unlock()
 
@@ -175,8 +178,9 @@ func (h *Hub) Log(ev record.LogEvent) {
 // It returns nil when the page has said nothing yet.
 func (h *Hub) Backlog() []byte {
 	h.logMu.Lock()
-	rows := make([]record.LogEvent, len(h.recent))
-	copy(rows, h.recent)
+	kept := h.recent[max(0, len(h.recent)-logRing):]
+	rows := make([]record.LogEvent, len(kept))
+	copy(rows, kept)
 	h.logMu.Unlock()
 
 	if len(rows) == 0 {

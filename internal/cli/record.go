@@ -109,7 +109,7 @@ Examples:
 	cmd.Flags().Duration("keep-last", 0, "Keep only the last part of the recording")
 	cmd.Flags().String("max-log-size", "20MB", "Cap the console and network log; 0 means no limit")
 	cmd.Flags().Bool("redact-query", false,
-		"Drop the query string from every URL in the log")
+		"Drop the query string and fragment from every URL a recording keeps")
 	cmd.Flags().Duration("heartbeat", 5*time.Second, "Capture a frame after this much silence")
 	cmd.Flags().String("policy", "follow", "What to do when another tab takes the foreground: follow, pin, or hold")
 	cmd.Flags().String("encode", "none", "Encode when the recording stops: none or mp4")

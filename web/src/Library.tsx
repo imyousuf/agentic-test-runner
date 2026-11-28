@@ -5,10 +5,13 @@ import type { RecordingSummary } from './protocol';
 
 interface Props {
   onOpen: (id: string) => void;
+  /** A view-only link watches: the server refuses every change to the
+   *  library, so the page offers none. Exporting is reading, and stays. */
+  viewOnly: boolean;
 }
 
 /** Library lists what has been recorded, newest first. */
-export function Library({ onOpen }: Props) {
+export function Library({ onOpen, viewOnly }: Props) {
   const { items, loading, error, reload, setError } = useRecordings(true);
   const [busy, setBusy] = useState('');
   const [importing, setImporting] = useState(false);
@@ -61,15 +64,17 @@ export function Library({ onOpen }: Props) {
               .finally(() => setImporting(false));
           }}
         />
-        <button
-          type="button"
-          className="btn"
-          disabled={importing}
-          title="Read a recording out of a .zip written by Export"
-          onClick={() => picker.current?.click()}
-        >
-          {importing ? 'Importing …' : 'Import'}
-        </button>
+        {!viewOnly && (
+          <button
+            type="button"
+            className="btn"
+            disabled={importing}
+            title="Read a recording out of a .zip written by Export"
+            onClick={() => picker.current?.click()}
+          >
+            {importing ? 'Importing …' : 'Import'}
+          </button>
+        )}
         <button type="button" className="btn" onClick={() => void reload()}>
           Refresh
         </button>
@@ -165,7 +170,7 @@ export function Library({ onOpen }: Props) {
                   manifest that the stop will write, and delete would pull the
                   directory out from under a running recorder. */}
               <div className="rec-actions" onClick={(ev) => ev.stopPropagation()}>
-                {r.live ? null : r.partial ? (
+                {r.live || (r.partial && viewOnly) ? null : r.partial ? (
                   <button
                     type="button"
                     className="btn"
@@ -175,16 +180,18 @@ export function Library({ onOpen }: Props) {
                   </button>
                 ) : (
                   <>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => {
-                        setEditing(r.id);
-                        setDraft(r.title);
-                      }}
-                    >
-                      Rename
-                    </button>
+                    {!viewOnly && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setEditing(r.id);
+                          setDraft(r.title);
+                        }}
+                      >
+                        Rename
+                      </button>
+                    )}
                     {/* Everything the recording is, in one file: frames, the
                         timeline, and the console and network log. */}
                     <a
@@ -199,7 +206,7 @@ export function Library({ onOpen }: Props) {
                       <a className="btn" href={api.mp4URL(r.id)} download={`${r.id}.mp4`}>
                         Download
                       </a>
-                    ) : (
+                    ) : viewOnly ? null : (
                       <button
                         type="button"
                         className="btn"
@@ -210,7 +217,7 @@ export function Library({ onOpen }: Props) {
                     )}
                   </>
                 )}
-                {!r.live && (
+                {!r.live && !viewOnly && (
                   <button
                     type="button"
                     className="btn btn-danger"
@@ -235,5 +242,6 @@ export function Library({ onOpen }: Props) {
 function source(name?: string): string {
   if (name === 'cli') return 'atr record';
   if (name === 'live-view') return 'The live view';
+  if (name === 'run') return 'atr run --record';
   return name || 'Another process';
 }

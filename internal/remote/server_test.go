@@ -28,29 +28,37 @@ func testServer(t *testing.T, viewOnly bool) *Server {
 }
 
 // checkOrigin is what stops a page on another site from driving the browser
-// through the viewer's own credentials.
+// through the viewer's own credentials. Only the live view's own page may: the
+// host and port the request was sent to.
 func TestCheckOriginRejectsForeignPages(t *testing.T) {
 	s := testServer(t, false)
 
-	cases := map[string]bool{
-		"":                              true, // a non-browser client sends no Origin
-		"http://127.0.0.1:7788":         true,
-		"http://localhost:7788":         true,
-		"http://[::1]:7788":             true,
-		"https://localhost":             true,
-		"http://evil.example":           false,
-		"http://127.0.0.1.evil.example": false,
-		"http://notlocalhost":           false,
-		"://":                           false,
+	cases := []struct {
+		host, origin string
+		want         bool
+	}{
+		{"127.0.0.1:7788", "", true}, // a non-browser client sends no Origin
+		{"127.0.0.1:7788", "http://127.0.0.1:7788", true},
+		{"localhost:7788", "http://localhost:7788", true},
+		{"[::1]:7788", "http://[::1]:7788", true},
+		{"192.168.1.5:7788", "http://192.168.1.5:7788", true}, // --bind 0.0.0.0
+		{"127.0.0.1:7788", "http://localhost:7788", false},
+		{"127.0.0.1:7788", "http://127.0.0.1:5173", false}, // another app on this host
+		{"localhost:7788", "http://localhost:3000", false},
+		{"127.0.0.1:7788", "http://evil.example", false},
+		{"127.0.0.1:7788", "http://127.0.0.1.evil.example", false},
+		{"127.0.0.1:7788", "null", false},
+		{"127.0.0.1:7788", "://", false},
 	}
 
-	for origin, want := range cases {
+	for _, c := range cases {
 		r := httptest.NewRequest(http.MethodGet, "/ws", nil)
-		if origin != "" {
-			r.Header.Set("Origin", origin)
+		r.Host = c.host
+		if c.origin != "" {
+			r.Header.Set("Origin", c.origin)
 		}
-		if got := s.checkOrigin(r); got != want {
-			t.Fatalf("checkOrigin(%q) = %v, want %v", origin, got, want)
+		if got := s.checkOrigin(r); got != c.want {
+			t.Errorf("checkOrigin(Host %q, Origin %q) = %v, want %v", c.host, c.origin, got, c.want)
 		}
 	}
 }

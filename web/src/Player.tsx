@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analyse, frameAt, IDLE_SHOWN_MS, marks, timeline } from './activity';
 import { api, clock, humanBytes } from './api';
 import { DevTools } from './DevTools';
-import { countUpTo, parse, warnings } from './devtools';
+import { countUpTo, parse, warnings } from './devtoolsModel';
 import { FrameCanvas } from './FrameCanvas';
 import { Icon } from './Icon';
 import { Scrubber } from './Scrubber';

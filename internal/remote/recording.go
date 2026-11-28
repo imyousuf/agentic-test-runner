@@ -15,14 +15,27 @@ import (
 // It is the only place that knows about both packages, which is what keeps
 // record free of any CDP or HTTP type.
 type RecorderSink struct {
-	r        *record.Recorder
+	r *record.Recorder
+
+	// mu guards the tab below. Text writes it from the tab poll, and Frame and
+	// Action read it from the screencast and the binding goroutines.
+	mu       sync.Mutex
 	targetID string
 	url      string
+	redact   bool
 }
 
-// NewRecorderSink wraps a recorder as a Sink.
-func NewRecorderSink(r *record.Recorder) *RecorderSink {
-	return &RecorderSink{r: r}
+// NewRecorderSink wraps a recorder as a Sink. redact strips the query string
+// from the URLs it marks on the timeline, as the log does with --redact-query.
+func NewRecorderSink(r *record.Recorder, redact bool) *RecorderSink {
+	return &RecorderSink{r: r, redact: redact}
+}
+
+// tab is the tab being recorded.
+func (k *RecorderSink) tab() string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.targetID
 }
 
 // Frame hands the image to the recorder. record.Recorder.Write never blocks,
@@ -31,7 +44,7 @@ func (k *RecorderSink) Frame(f *Frame) {
 	if f == nil || len(f.JPEG) == 0 {
 		return
 	}
-	k.r.Write(record.Image{JPEG: f.JPEG, TargetID: k.targetID})
+	k.r.Write(record.Image{JPEG: f.JPEG, TargetID: k.tab()})
 }
 
 // Text watches the control messages for a tab change or a navigation, so the
@@ -57,13 +70,23 @@ func (k *RecorderSink) Text(msg []byte) {
 		if p.URL == "" {
 			return
 		}
+		url := p.URL
+		if k.redact {
+			url = redactURL(url)
+		}
+		k.mu.Lock()
+		var mark *record.Event
 		switch {
 		case p.ID != k.targetID:
 			k.targetID, k.url = p.ID, p.URL
-			k.r.Note(record.Event{T: "tab", TargetID: p.ID, URL: p.URL})
+			mark = &record.Event{T: "tab", TargetID: p.ID, URL: url}
 		case p.URL != k.url:
 			k.url = p.URL
-			k.r.Note(record.Event{T: "nav", TargetID: p.ID, URL: p.URL})
+			mark = &record.Event{T: "nav", TargetID: p.ID, URL: url}
+		}
+		k.mu.Unlock()
+		if mark != nil {
+			k.r.Note(*mark)
 		}
 		return
 	}
@@ -75,7 +98,7 @@ func (k *RecorderSink) Log(ev record.LogEvent) { k.r.Log(ev) }
 
 // Action records something a viewer did to the page.
 func (k *RecorderSink) Action(a Action) {
-	k.r.Note(record.Event{T: a.Kind, TargetID: k.targetID, Reason: a.Detail})
+	k.r.Note(record.Event{T: a.Kind, TargetID: k.tab(), Reason: a.Detail})
 }
 
 // Session ties one running recording to the streamer that feeds it. The
@@ -165,7 +188,7 @@ func (s *Session) Start(title string) (string, error) {
 		return "", err
 	}
 
-	sink := NewRecorderSink(rec)
+	sink := NewRecorderSink(rec, s.streamer.RedactQuery())
 	// Seed the recording with what is on the screen now. Without this a still
 	// page would produce nothing until the heartbeat came round.
 	if f, err := s.streamer.Snapshot(); err == nil {

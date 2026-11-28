@@ -1,8 +1,12 @@
 package record
 
 import (
+	"context"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestConcatListRepeatsTheLastFile(t *testing.T) {
@@ -129,5 +133,34 @@ func TestSkipIdleCapsAStillStretch(t *testing.T) {
 func TestTheExportUsesThePlayersIdleLength(t *testing.T) {
 	if IdleShownMs != 500 {
 		t.Fatalf("IdleShownMs is %d; web/src/activity.ts says IDLE_SHOWN_MS = 500", IdleShownMs)
+	}
+}
+
+// The real encoder, where there is one: concat's safe mode accepts the list
+// the recorder writes.
+func TestEncodeMakesAnMP4InSafeMode(t *testing.T) {
+	if out, err := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output(); err != nil ||
+		!strings.Contains(string(out), "libx264") {
+		t.Skip("no ffmpeg with libx264 here")
+	}
+	s := newTestStore(t)
+	r, err := Start(s, StartOptions{Title: "Encode me", Change: ChangeOptions{KeepAll: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		r.Write(Image{JPEG: testJPEG(t, 64+i*8, 48)})
+		time.Sleep(60 * time.Millisecond)
+	}
+	m, err := r.Stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := Encode(context.Background(), s, m.ID)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if st, err := os.Stat(path); err != nil || st.Size() == 0 {
+		t.Fatalf("no MP4 at %s: %v", path, err)
 	}
 }
