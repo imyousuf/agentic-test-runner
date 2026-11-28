@@ -119,7 +119,7 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 	}
 
 	// Download and install
-	if err := downloadAndInstall(releaseTag, osName, arch); err != nil {
+	if err := downloadAndInstall(os.Stdout, releaseTag, osName, arch); err != nil {
 		return fmt.Errorf("update failed: %w", err)
 	}
 
@@ -368,9 +368,12 @@ func recordLastCheck() error {
 }
 
 // downloadAndInstall downloads and installs the update.
-func downloadAndInstall(version, osName, arch string) error {
+// downloadAndInstall reports its progress to out: stdout for "atr update",
+// which is what that command is for, and stderr for the check that runs in
+// front of every other command.
+func downloadAndInstall(out io.Writer, version, osName, arch string) error {
 	downloadURL := buildDownloadURL(version, osName, arch)
-	fmt.Printf("Downloading from: %s\n", downloadURL)
+	fmt.Fprintf(out, "Downloading from: %s\n", downloadURL)
 
 	// Create temp directory
 	tmpDir, err := os.MkdirTemp("", "atr-update-*")
@@ -391,7 +394,7 @@ func downloadAndInstall(version, osName, arch string) error {
 		return fmt.Errorf("failed to download: %w", err)
 	}
 
-	fmt.Println("Download complete. Extracting...")
+	fmt.Fprintln(out, "Download complete. Extracting...")
 
 	// Extract the binary
 	binaryName := "atr"
@@ -425,7 +428,7 @@ func downloadAndInstall(version, osName, arch string) error {
 		return fmt.Errorf("failed to resolve executable path: %w", err)
 	}
 
-	fmt.Printf("Installing to: %s\n", execPath)
+	fmt.Fprintf(out, "Installing to: %s\n", execPath)
 
 	// Replace the binary
 	if err := replaceBinary(extractedPath, execPath); err != nil {
@@ -590,6 +593,9 @@ func copyFile(src, dst string) error {
 
 // CheckAndAutoUpdate checks if ATR should be auto-updated on startup.
 // Call this on CLI startup. Returns true if an update was performed.
+//
+// What it says goes to stderr: it is not the output of the command it runs in
+// front of, and "ID=$(atr record start --quiet)" must capture only that.
 func CheckAndAutoUpdate() bool {
 	// Check if ~/.atr directory exists
 	configDir, err := config.ConfigDir()
@@ -630,8 +636,8 @@ func CheckAndAutoUpdate() bool {
 			return false
 		}
 
-		fmt.Println("[New dev version available, downloading...]")
-		if err := downloadAndInstall("dev", osName, arch); err != nil {
+		fmt.Fprintln(os.Stderr, "[New dev version available, downloading...]")
+		if err := downloadAndInstall(os.Stderr, "dev", osName, arch); err != nil {
 			// Silent failure for background update
 			return false
 		}
@@ -641,12 +647,12 @@ func CheckAndAutoUpdate() bool {
 			_ = recordDevUpdate(release.PublishedAt)
 		}
 
-		fmt.Println("[Dev version auto-updated. Restart to use new version.]")
+		fmt.Fprintln(os.Stderr, "[Dev version auto-updated. Restart to use new version.]")
 		return true
 	}
 
 	// Stable version: check for new release
-	fmt.Println("[Checking for updates...]")
+	fmt.Fprintln(os.Stderr, "[Checking for updates...]")
 	latestTag, err := getLatestReleaseTag()
 	if err != nil {
 		return false
@@ -657,11 +663,11 @@ func CheckAndAutoUpdate() bool {
 		return false
 	}
 
-	fmt.Printf("[New version available: %s]\n", latestTag)
-	if err := downloadAndInstall(latestTag, osName, arch); err != nil {
+	fmt.Fprintf(os.Stderr, "[New version available: %s]\n", latestTag)
+	if err := downloadAndInstall(os.Stderr, latestTag, osName, arch); err != nil {
 		return false
 	}
 
-	fmt.Println("[Updated. Restart to use new version.]")
+	fmt.Fprintln(os.Stderr, "[Updated. Restart to use new version.]")
 	return true
 }

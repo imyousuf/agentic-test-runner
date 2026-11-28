@@ -47,6 +47,12 @@ Examples:
 		if cmd.Name() == "update" || cmd.Name() == "version" {
 			return
 		}
+		// Nor in a recorder "atr record start" spawned. Its parent checked
+		// already, and the check can take longer than the parent waits for it
+		// to start recording -- or replace the binary while it does.
+		if detached() {
+			return
+		}
 		CheckAndAutoUpdate()
 	},
 }
@@ -95,6 +101,8 @@ func init() {
 	rootCmd.AddCommand(newUpdateCmd())
 	rootCmd.AddCommand(newTestCmdEnvCmd())
 	rootCmd.AddCommand(newMCPCmd())
+	rootCmd.AddCommand(newRemoteCmd())
+	rootCmd.AddCommand(newRecordCmd())
 	rootCmd.AddCommand(newInstallCompletionCmd())
 }
 

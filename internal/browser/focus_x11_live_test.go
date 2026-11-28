@@ -380,7 +380,7 @@ func TestTheBrowserDoesNotTakeTheFocus(t *testing.T) {
 	// recorded is the one exception: it is brought forward.
 	t.Run("a recording brings its page forward", func(t *testing.T) {
 		d.putUserInFront(t)
-		if err := b.StartRecording(""); err != nil {
+		if err := b.StartRecording("", false); err != nil {
 			t.Fatalf("starting a recording: %v", err)
 		}
 		ws := b.focus.desktop()
