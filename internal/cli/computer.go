@@ -195,6 +195,9 @@ func runComputerStart(cmd *cobra.Command, args []string) error {
 		_ = os.Setenv("ATR_COMPUTER_GUI_ENABLED", "false")
 	}
 
+	if warning := api.ExposureWarning(computerBind); warning != "" {
+		fmt.Fprintln(os.Stderr, warning)
+	}
 	state, err := api.StartComputerDaemon(computerPort, computerBind)
 	if err != nil {
 		return err

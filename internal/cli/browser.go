@@ -216,6 +216,9 @@ func runBrowserStart(cmd *cobra.Command, args []string) error {
 			"Warning: --persist-session not set; cookies and logins are lost when this browser stops")
 	}
 
+	if warning := api.ExposureWarning(browserBind); warning != "" {
+		fmt.Fprintln(os.Stderr, warning)
+	}
 	state, err := api.StartDaemon(browserPort, browserBind)
 	if err != nil {
 		return err

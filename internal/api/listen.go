@@ -27,9 +27,8 @@ func listen(bind string, port int) (net.Listener, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to listen on %s port %d: %w", bind, port, err)
 	}
-	if !isLoopback(bind) {
-		fmt.Fprintf(os.Stderr,
-			"Warning: listening on %s; the daemon authenticates nobody, so anyone who can reach that address can drive it\n", bind)
+	if warning := ExposureWarning(bind); warning != "" {
+		fmt.Fprintln(os.Stderr, warning)
 	}
 	host := bind
 	if ip := net.ParseIP(bind); ip != nil && ip.IsUnspecified() {
@@ -37,6 +36,19 @@ func listen(bind string, port int) (net.Listener, string, error) {
 	}
 	actualPort := listener.Addr().(*net.TCPAddr).Port
 	return listener, "http://" + net.JoinHostPort(host, strconv.Itoa(actualPort)), nil
+}
+
+// ExposureWarning returns the warning for a daemon bound to bind, or "" when
+// only this machine can reach it. The daemon prints it to its log when it
+// starts listening; `atr browser start` and `atr computer start` print it
+// too, since the detached daemon's log is not where the person who typed
+// --bind is looking.
+func ExposureWarning(bind string) string {
+	if bind == "" || isLoopback(bind) {
+		return ""
+	}
+	return "Warning: listening on " + bind + "; the daemon authenticates nobody, " +
+		"so anyone who can reach that address can drive it"
 }
 
 // isLoopback reports whether bind only accepts connections from this machine.
