@@ -23,7 +23,34 @@ The bundled CLI (`atr browser ...`, `atr computer ...`) and batch dispatcher
 (`atr browser batch`) are updated in the same release; users invoking the
 CLI need no changes.
 
+**The browser and computer daemons listen on 127.0.0.1, and refuse requests
+from web pages.** They used to listen on every interface, unauthenticated.
+`--bind ADDR` on `atr browser start|serve` and `atr computer start|serve`
+opens them to the network again, with a warning. Whatever the bind, a request
+must name the daemon by an IP address, `localhost` (or a `*.localhost`
+name) or the `--bind` name; one a browser marks as coming from another site
+(`Sec-Fetch-Site`, or an `Origin` that is not the daemon) gets a 403; and a
+POST must have `Content-Type: application/json` (415 otherwise). The bundled
+CLI and the MCP server are unaffected; a script calling the REST API with
+curl must send that header on every POST.
+
+**"No console errors" now fails on pages that throw.** Uncaught exceptions
+are reported as error-level console messages (`Uncaught TypeError: …`, with
+the script URL and line), so `atr.consoleErrors()`, and the "No console
+errors" expectation compiled from it, now catch them. A committed test with
+that expectation goes red on a page that throws, a third-party script's
+exception included. That is an `assertion` failure and is never repaired.
+Exceptions thrown by ATR's own injected scripts (isolated worlds) are not
+counted.
+
 ### Added
+
+- **Touch at phone widths.** A viewport narrower than 768 pixels, from
+  `atr browser viewport` or from `browser.viewport` in the configuration,
+  now emulates a touch screen as well as mobile metrics, and `click` taps
+  instead of clicking (a double click stays a mouse double click). The
+  viewport result has a `touch` field.
+
 
 - `internal/ops` package: a single source of truth for browser and computer
   primitive request/result types and execution functions. REST and MCP

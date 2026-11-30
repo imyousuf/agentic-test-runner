@@ -175,6 +175,13 @@ An assertion failure never reaches the model. That is deliberate: asking a
 model to confirm a regression spends the tokens compilation exists to save, and
 risks it "fixing" the assertion that caught the regression.
 
+**A green suite can go red on "No console errors".** Uncaught exceptions now
+count as console errors (they used to be missed). A committed test asserting
+"No console errors" fails on any page that throws, a third-party script's
+exception included. It fails as an `assertion`, so it is never repaired: fix
+the page, or drop that expectation from the spec if the error is not yours to
+fix. Exceptions from ATR's own injected scripts are not counted.
+
 **A regression can present as a `timeout`.** If a script waits for a state and
 then asserts it, the wait fails first — so a page that stops reaching that
 state is reported as a timeout rather than as the application being wrong.
