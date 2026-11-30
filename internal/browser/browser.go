@@ -903,13 +903,11 @@ func (b *Browser) adoptTarget(id proto.TargetTargetID) (*rod.Page, bool, error) 
 	// renderer is wedged, and the lock only guards the bookkeeping.
 	b.setupEventListeners(page)
 
+	touch := false
 	if headless {
 		// No physical window, so the viewport has to be stated.
 		if viewport.Width > 0 && viewport.Height > 0 {
-			_ = page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
-				Width:  viewport.Width,
-				Height: viewport.Height,
-			})
+			touch, _ = emulateDevice(page, viewport.Width, viewport.Height, 0)
 		}
 	} else {
 		// Clear any stale override so the page uses the real window size.
@@ -921,6 +919,9 @@ func (b *Browser) adoptTarget(id proto.TargetTargetID) (*rod.Page, bool, error) 
 	b.mu.Lock()
 	b.pages = append(b.pages, page)
 	b.targetIDs[id] = page
+	if touch {
+		b.touchTargets[id] = true
+	}
 	if b.current < 0 {
 		b.current = len(b.pages) - 1
 	}
@@ -1885,26 +1886,9 @@ func (b *Browser) SetViewport(width, height int, dpr ...float64) (*ViewportSize,
 		prev = &ViewportSize{}
 	}
 
-	// A phone-sized viewport is a phone: mobile metrics and a touch screen,
-	// so pages take their touch paths (pointer: coarse, touch events) and
-	// Click taps. A wider viewport turns both off again.
-	mobile := width < 768
-	err = page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
-		Width:             width,
-		Height:            height,
-		DeviceScaleFactor: scaleFactor,
-		Mobile:            mobile,
-	})
+	mobile, err := emulateDevice(page, width, height, scaleFactor)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to set viewport: %w", err)
-	}
-	touch := proto.EmulationSetTouchEmulationEnabled{Enabled: mobile}
-	if mobile {
-		maxPoints := 5
-		touch.MaxTouchPoints = &maxPoints
-	}
-	if err := touch.Call(page); err != nil {
-		return nil, nil, fmt.Errorf("failed to set touch emulation: %w", err)
+		return nil, nil, err
 	}
 	b.mu.Lock()
 	if mobile {
@@ -1922,6 +1906,39 @@ func (b *Browser) SetViewport(width, height int, dpr ...float64) (*ViewportSize,
 	}
 
 	return prev, current, nil
+}
+
+// phoneWidth is the viewport width below which a page is a phone.
+const phoneWidth = 768
+
+// emulateDevice gives page a width x height viewport and reports whether that
+// makes it a phone. A phone-sized viewport is a phone: mobile metrics and a
+// touch screen, so pages take their touch paths (pointer: coarse, touch
+// events) and Click taps. A wider viewport turns both off again. A
+// scaleFactor of 0 leaves the device's own.
+//
+// The caller records the answer in touchTargets; this makes CDP calls, so it
+// must not run under b.mu.
+func emulateDevice(page *rod.Page, width, height int, scaleFactor float64) (bool, error) {
+	mobile := width < phoneWidth
+	err := page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
+		Width:             width,
+		Height:            height,
+		DeviceScaleFactor: scaleFactor,
+		Mobile:            mobile,
+	})
+	if err != nil {
+		return false, fmt.Errorf("failed to set viewport: %w", err)
+	}
+	touch := proto.EmulationSetTouchEmulationEnabled{Enabled: mobile}
+	if mobile {
+		maxPoints := 5
+		touch.MaxTouchPoints = &maxPoints
+	}
+	if err := touch.Call(page); err != nil {
+		return false, fmt.Errorf("failed to set touch emulation: %w", err)
+	}
+	return mobile, nil
 }
 
 // Evaluate executes JavaScript in the current page.
@@ -2340,13 +2357,11 @@ func (b *Browser) syncExistingPages() {
 		// Set up event listeners
 		b.setupEventListeners(page)
 
+		touch := false
 		if b.config.Headless {
 			// In headless mode, override viewport since there's no physical window
 			if b.config.Viewport.Width > 0 && b.config.Viewport.Height > 0 {
-				_ = page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
-					Width:  b.config.Viewport.Width,
-					Height: b.config.Viewport.Height,
-				})
+				touch, _ = emulateDevice(page, b.config.Viewport.Width, b.config.Viewport.Height, 0)
 			}
 		} else {
 			// In headed mode, clear any stale viewport override so the page uses the real window size
@@ -2368,6 +2383,9 @@ func (b *Browser) syncExistingPages() {
 
 		b.pages = append(b.pages, page)
 		b.targetIDs[targetID] = page
+		if touch {
+			b.touchTargets[targetID] = true
+		}
 	}
 
 	if len(b.pages) > 0 && b.current < 0 {

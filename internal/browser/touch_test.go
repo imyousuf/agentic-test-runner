@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/imyousuf/agentic-test-runner/internal/config"
 )
 
 // restoreDesktopViewport puts the shared browser back on a desktop viewport,
@@ -106,5 +108,46 @@ func TestADoubleClickAtPhoneWidthStaysADoubleClick(t *testing.T) {
 	}
 	if n, _ := testBrowser.Evaluate("window.dbl"); n != float64(1) {
 		t.Errorf("dblclick fired %v times, want 1", n)
+	}
+}
+
+// A phone-width viewport from the configuration is a phone too: the pages
+// the browser adopts get touch, and a click on them taps, the same as after
+// SetViewport.
+func TestAConfiguredPhoneViewportTaps(t *testing.T) {
+	b, err := New(config.BrowserConfig{
+		Headless:  true,
+		NoSandbox: true,
+		Viewport:  config.ViewportConfig{Width: 390, Height: 844},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	if err := b.Launch(ctx); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	defer b.Close()
+
+	if err := b.NewPage(ctx, serveHTML(t, pointerPage)); err != nil {
+		skipIfRendererWedged(t, err)
+		t.Fatalf("NewPage: %v", err)
+	}
+	vp, err := b.GetViewport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !vp.Touch {
+		t.Errorf("a configured 390-wide viewport should be a touch screen: %+v", vp)
+	}
+	if err := b.Click(ctx, "#b", false); err != nil {
+		t.Fatalf("Click: %v", err)
+	}
+	seen, err := b.Evaluate("window.seen.join(',')")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := seen.(string); !strings.Contains(s, "touchstart") || !strings.Contains(s, "pointerdown:touch") {
+		t.Errorf("a click at a configured phone width should tap; page saw %q", s)
 	}
 }
