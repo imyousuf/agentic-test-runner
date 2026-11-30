@@ -930,6 +930,43 @@ func (b *Browser) adoptTarget(id proto.TargetTargetID) (*rod.Page, bool, error) 
 }
 
 func (b *Browser) setupEventListeners(page *rod.Page) {
+	// An uncaught exception never goes through the console API, so without
+	// this a page whose script throws reads as a clean console.
+	//
+	// Only the page's own exceptions count. ATR runs script of its own in
+	// isolated worlds (the HUD's among them), and one of those throwing is
+	// not the page's fault; it would fail a test's "No console errors". The
+	// worlds are told apart by the contexts Chrome reports: a context whose
+	// auxData says it is not the default one is an isolated world. All four
+	// callbacks run on one subscription, in order, so the set needs no lock.
+	//
+	// This subscribes first so that, on a fresh session, its Runtime.enable
+	// is the one Chrome answers by reporting every existing context.
+	isolated := map[proto.RuntimeExecutionContextID]bool{}
+	go page.EachEvent(
+		func(e *proto.RuntimeExecutionContextCreated) {
+			if isDefault, ok := e.Context.AuxData["isDefault"]; ok && !isDefault.Bool() {
+				isolated[e.Context.ID] = true
+			}
+		},
+		func(e *proto.RuntimeExecutionContextDestroyed) {
+			delete(isolated, e.ExecutionContextID)
+		},
+		func(*proto.RuntimeExecutionContextsCleared) {
+			clear(isolated)
+		},
+		func(e *proto.RuntimeExceptionThrown) {
+			if d := e.ExceptionDetails; d != nil && isolated[d.ExecutionContextID] {
+				return
+			}
+			msg := exceptionMessage(e.ExceptionDetails)
+
+			b.consoleMu.Lock()
+			defer b.consoleMu.Unlock()
+			b.consoleMessages = append(b.consoleMessages, msg)
+		},
+	)()
+
 	// Listen for console messages
 	go page.EachEvent(func(e *proto.RuntimeConsoleAPICalled) {
 		b.consoleMu.Lock()
@@ -957,16 +994,6 @@ func (b *Browser) setupEventListeners(page *rod.Page) {
 			Text:      text,
 			Timestamp: time.Now(),
 		})
-	})()
-
-	// An uncaught exception never goes through the console API, so without
-	// this a page whose script throws reads as a clean console.
-	go page.EachEvent(func(e *proto.RuntimeExceptionThrown) {
-		msg := exceptionMessage(e.ExceptionDetails)
-
-		b.consoleMu.Lock()
-		defer b.consoleMu.Unlock()
-		b.consoleMessages = append(b.consoleMessages, msg)
 	})()
 
 	// Listen for network requests
