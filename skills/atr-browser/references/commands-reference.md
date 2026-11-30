@@ -466,7 +466,9 @@ atr browser console [--limit N]
 |------|-------------|---------|
 | `--limit` | Maximum messages to return | 50 |
 
-Get console messages (log, warn, error).
+Get console messages (log, warn, error), including uncaught exceptions,
+reported at error level the way DevTools prints them
+(`Uncaught TypeError: …`) with the script URL and line.
 
 ### network
 ```bash

@@ -1187,6 +1187,22 @@ func getFirst(m map[string]interface{}, keys ...string) interface{} {
 }
 
 func summarizeMap(m map[string]interface{}) string {
+	// A console message: its text is the point, and the URL only says where
+	// it came from. An uncaught exception carries one, and would otherwise
+	// print as nothing but the page's address.
+	if level, ok := m["level"].(string); ok {
+		if text, ok := m["text"].(string); ok {
+			text, _, _ = strings.Cut(strings.TrimSpace(text), "\n")
+			out := "[" + level + "] " + text
+			if url, _ := m["url"].(string); url != "" {
+				if line, _ := m["line"].(float64); line > 0 {
+					url = fmt.Sprintf("%s:%d", url, int(line))
+				}
+				out += " (" + url + ")"
+			}
+			return out
+		}
+	}
 	if url, ok := m["url"].(string); ok {
 		return url
 	}

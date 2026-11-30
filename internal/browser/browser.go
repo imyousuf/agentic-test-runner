@@ -959,6 +959,16 @@ func (b *Browser) setupEventListeners(page *rod.Page) {
 		})
 	})()
 
+	// An uncaught exception never goes through the console API, so without
+	// this a page whose script throws reads as a clean console.
+	go page.EachEvent(func(e *proto.RuntimeExceptionThrown) {
+		msg := exceptionMessage(e.ExceptionDetails)
+
+		b.consoleMu.Lock()
+		defer b.consoleMu.Unlock()
+		b.consoleMessages = append(b.consoleMessages, msg)
+	})()
+
 	// Listen for network requests
 	go page.EachEvent(func(e *proto.NetworkRequestWillBeSent) {
 		b.networkMu.Lock()
@@ -2461,4 +2471,38 @@ func clearSessionRestore(userDataDir string) {
 	for _, dir := range []string{"Sessions", "Tabs"} {
 		_ = os.RemoveAll(filepath.Join(userDataDir, "Default", dir))
 	}
+}
+
+// exceptionMessage reports an uncaught exception the way DevTools prints it:
+// "Uncaught TypeError: …", at error level, with the script and line it was
+// thrown from. Chrome numbers lines from zero.
+func exceptionMessage(d *proto.RuntimeExceptionDetails) ConsoleMessage {
+	msg := ConsoleMessage{Level: "error", Timestamp: time.Now()}
+	if d == nil {
+		msg.Text = "Uncaught exception"
+		return msg
+	}
+	text := d.Text
+	if d.Exception != nil {
+		detail := d.Exception.Description
+		if detail == "" && d.Exception.Value.Val() != nil {
+			detail = fmt.Sprintf("%v", d.Exception.Value.Val())
+		}
+		if detail != "" {
+			if text == "" || text == "Uncaught" {
+				text = "Uncaught " + detail
+			} else {
+				text += " " + detail
+			}
+		}
+	}
+	if text == "" {
+		text = "Uncaught exception"
+	}
+	msg.Text = text
+	msg.URL = d.URL
+	if d.URL != "" || d.LineNumber > 0 {
+		msg.Line = d.LineNumber + 1
+	}
+	return msg
 }

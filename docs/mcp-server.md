@@ -91,7 +91,7 @@ atr mcp serve [flags]
 
 | Tool | Description | Parameters |
 |------|-------------|------------|
-| `browser_console` | Get console messages | `limit` (optional, default: 50) |
+| `browser_console` | Get console messages, including uncaught exceptions | `limit` (optional, default: 50) |
 | `browser_network` | Get network requests | `limit` (optional, default: 50) |
 | `browser_errors` | Get failed network requests | - |
 

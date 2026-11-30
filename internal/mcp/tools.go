@@ -51,7 +51,7 @@ func GetBrowserTools() []Tool {
 		},
 		{
 			Name:        "browser_console",
-			Description: "Get browser console messages",
+			Description: "Get browser console messages, including uncaught exceptions",
 			InputSchema: schemaFor(&ops.ConsoleRequest{}),
 		},
 		{
