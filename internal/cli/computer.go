@@ -869,7 +869,9 @@ func computerAPIRequestRaw(method, path string, body any) (*api.APIResponse, err
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
-	if body != nil {
+	// The daemon refuses a POST that is not marked JSON, body or no body:
+	// that is what keeps a page on another site from posting to it.
+	if body != nil || method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	// Long timeout: covers per-action countdowns AND multi-step ask agent runs

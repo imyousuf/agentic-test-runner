@@ -76,7 +76,7 @@ func (s *ComputerServer) Start(ctx context.Context, port int) error {
 	s.endpoint = endpoint
 
 	s.httpServer = &http.Server{
-		Handler:     s.mux,
+		Handler:     guard(s.bind, s.mux),
 		ReadTimeout: 30 * time.Second,
 		// WriteTimeout is disabled: ask runs can legitimately exceed any
 		// fixed wall clock (the agent loop is bounded by its own

@@ -81,7 +81,7 @@ func (s *Server) Start(ctx context.Context, port int) error {
 	s.endpoint = endpoint
 
 	s.httpServer = &http.Server{
-		Handler:      s.mux,
+		Handler:      guard(s.bind, s.mux),
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 120 * time.Second,
 	}

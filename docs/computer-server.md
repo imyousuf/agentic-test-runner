@@ -53,7 +53,12 @@ All keys are also reachable via env vars (`ATR_COMPUTER_*`) and as CLI flags on 
 
 ## REST API
 
-All endpoints live under `/api/v1/computer/`. Responses follow the standard ATR shape:
+All endpoints live under `/api/v1/computer/`. The daemon listens on 127.0.0.1
+unless started with `--bind`, and refuses requests a web page could send: see
+[the browser server's API](browser-server.md#http-api-reference). Every POST
+needs `Content-Type: application/json`, even one with no body.
+
+Responses follow the standard ATR shape:
 
 ```json
 { "success": true,  "data": { ... } }
