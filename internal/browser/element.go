@@ -146,14 +146,31 @@ func (b *Browser) Click(ctx context.Context, target string, doubleClick bool) er
 	if err != nil {
 		return err
 	}
-	mouse := el.Page().Mouse
-	if err := mouse.MoveTo(*pt); err != nil {
-		return err
+	// A page with a phone-sized viewport emulates a touch screen (see
+	// SetViewport), and there a click is a tap: pages that listen for touch
+	// events, or style for a coarse pointer, never see a mouse click as one.
+	// A double tap is not a double click to a page, so a double click stays
+	// a mouse double click.
+	b.mu.RLock()
+	tap := b.touchTargets[page.TargetID] && !doubleClick
+	b.mu.RUnlock()
+	var press func() error
+	if tap {
+		if err := el.WaitEnabled(); err != nil {
+			return err
+		}
+		touch := el.Page().Touch
+		press = func() error { return touch.Tap(pt.X, pt.Y) }
+	} else {
+		mouse := el.Page().Mouse
+		if err := mouse.MoveTo(*pt); err != nil {
+			return err
+		}
+		if err := el.WaitEnabled(); err != nil {
+			return err
+		}
+		press = func() error { return mouse.Click(proto.InputMouseButtonLeft, clicks) }
 	}
-	if err := el.WaitEnabled(); err != nil {
-		return err
-	}
-	press := func() error { return mouse.Click(proto.InputMouseButtonLeft, clicks) }
 
 	// A file input opens the operating system's file chooser, and whoever
 	// clicks one means to use the chooser next — `atr computer type` the path

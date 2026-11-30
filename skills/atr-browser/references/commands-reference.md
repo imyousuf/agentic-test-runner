@@ -393,6 +393,12 @@ atr browser viewport [width height] [--preset NAME] [--dpr N]
 
 Without arguments, returns the current viewport size. With width and height, resizes the viewport. Changes trigger CSS media query re-evaluation without page reload.
 
+A viewport narrower than 768 pixels is a phone: mobile metrics and a touch
+screen (`pointer: coarse`, touch events, `navigator.maxTouchPoints` 5), and
+`click` taps instead of clicking. A double click stays a mouse double click.
+Setting a wider viewport turns touch off again. The result's `touch` field
+says which the page sees.
+
 Min: 320x480. Max: 3840x2160.
 
 Examples:

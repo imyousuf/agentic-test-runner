@@ -158,7 +158,7 @@ func GetBrowserTools() []Tool {
 		},
 		{
 			Name:        "browser_viewport",
-			Description: "Get or set the browser viewport dimensions. Without width/height, returns the current size. Supports named presets: mobile, tablet, desktop, wide.",
+			Description: "Get or set the browser viewport dimensions. Without width/height, returns the current size. Supports named presets: mobile, tablet, desktop, wide. Below 768 pixels wide the page is a touch-screen phone and browser_click taps.",
 			InputSchema: schemaFor(&ops.ViewportRequest{}),
 		},
 		{

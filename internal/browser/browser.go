@@ -60,6 +60,11 @@ type Browser struct {
 	// Target tracking for detecting manually opened tabs
 	targetIDs map[proto.TargetTargetID]*rod.Page
 
+	// touchTargets holds the pages SetViewport gave a phone-sized viewport,
+	// which emulate a touch screen; Click taps those rather than clicks.
+	// Guarded by mu.
+	touchTargets map[proto.TargetTargetID]bool
+
 	// Spoofed user agent derived from the actual browser version
 	spoofedUA       string
 	spoofedPlatform string
@@ -146,6 +151,7 @@ func New(cfg config.BrowserConfig) (*Browser, error) {
 		consoleMessages: make([]ConsoleMessage, 0),
 		networkRequests: make([]NetworkRequest, 0),
 		targetIDs:       make(map[proto.TargetTargetID]*rod.Page),
+		touchTargets:    make(map[proto.TargetTargetID]bool),
 	}, nil
 }
 
@@ -1117,6 +1123,7 @@ func (b *Browser) forgetPages(gone []*rod.Page) {
 			}
 			b.pages = append(b.pages[:i], b.pages[i+1:]...)
 			delete(b.targetIDs, proto.TargetTargetID(dead.TargetID))
+			delete(b.touchTargets, proto.TargetTargetID(dead.TargetID))
 			delete(b.ownedPages, dead)
 			switch {
 			case b.current == i:
@@ -1515,6 +1522,7 @@ func (b *Browser) ClosePage(index int) error {
 		}
 		b.pages = append(b.pages[:i], b.pages[i+1:]...)
 		delete(b.targetIDs, page.TargetID)
+		delete(b.touchTargets, page.TargetID)
 		delete(b.ownedPages, page)
 		break
 	}
@@ -1786,6 +1794,8 @@ type ViewportSize struct {
 	Width             int     `json:"width"`
 	Height            int     `json:"height"`
 	DeviceScaleFactor float64 `json:"deviceScaleFactor"`
+	// Touch is whether the page sees a touch screen.
+	Touch bool `json:"touch"`
 }
 
 // GetViewport returns the current viewport dimensions.
@@ -1798,7 +1808,8 @@ func (b *Browser) GetViewport() (*ViewportSize, error) {
 	result, err := page.Eval(`() => ({
 		width: window.innerWidth,
 		height: window.innerHeight,
-		deviceScaleFactor: window.devicePixelRatio
+		deviceScaleFactor: window.devicePixelRatio,
+		touch: navigator.maxTouchPoints > 0
 	})`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get viewport: %w", err)
@@ -1809,6 +1820,7 @@ func (b *Browser) GetViewport() (*ViewportSize, error) {
 		Width:             int(raw["width"].Num()),
 		Height:            int(raw["height"].Num()),
 		DeviceScaleFactor: raw["deviceScaleFactor"].Num(),
+		Touch:             raw["touch"].Bool(),
 	}, nil
 }
 
@@ -1836,20 +1848,40 @@ func (b *Browser) SetViewport(width, height int, dpr ...float64) (*ViewportSize,
 		prev = &ViewportSize{}
 	}
 
+	// A phone-sized viewport is a phone: mobile metrics and a touch screen,
+	// so pages take their touch paths (pointer: coarse, touch events) and
+	// Click taps. A wider viewport turns both off again.
+	mobile := width < 768
 	err = page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
 		Width:             width,
 		Height:            height,
 		DeviceScaleFactor: scaleFactor,
-		Mobile:            width < 768,
+		Mobile:            mobile,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to set viewport: %w", err)
 	}
+	touch := proto.EmulationSetTouchEmulationEnabled{Enabled: mobile}
+	if mobile {
+		maxPoints := 5
+		touch.MaxTouchPoints = &maxPoints
+	}
+	if err := touch.Call(page); err != nil {
+		return nil, nil, fmt.Errorf("failed to set touch emulation: %w", err)
+	}
+	b.mu.Lock()
+	if mobile {
+		b.touchTargets[page.TargetID] = true
+	} else {
+		delete(b.touchTargets, page.TargetID)
+	}
+	b.mu.Unlock()
 
 	current := &ViewportSize{
 		Width:             width,
 		Height:            height,
 		DeviceScaleFactor: scaleFactor,
+		Touch:             mobile,
 	}
 
 	return prev, current, nil
@@ -2203,6 +2235,7 @@ func (b *Browser) handleTargetDestroyed(id proto.TargetTargetID) {
 	// Find and remove the destroyed page
 	if page, exists := b.targetIDs[id]; exists {
 		delete(b.targetIDs, id)
+		delete(b.touchTargets, id)
 
 		// Find and remove from pages slice
 		for i, p := range b.pages {

@@ -662,6 +662,7 @@ func TestBrowserSetViewport(t *testing.T) {
 
 func TestBrowserSetViewport_WithDPR(t *testing.T) {
 	resetFixture(t)
+	restoreDesktopViewport(t) // 375 wide is a phone, which taps.
 	_, current, err := testBrowser.SetViewport(375, 812, 2.0)
 	if err != nil {
 		t.Fatalf("SetViewport error: %v", err)

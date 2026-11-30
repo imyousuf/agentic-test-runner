@@ -78,7 +78,7 @@ atr mcp serve [flags]
 | `browser_text` | Extract text content | `selector` (required), `mode` (optional: structured/flat/links/headings) |
 | `browser_clean_snapshot` | Get cleaned DOM subtree | `selector` (required), `depth`, `max_length`, `svg_full`, `json` (optional) |
 | `browser_font_check` | Check font load status | `family` (required) |
-| `browser_viewport` | Get or set viewport size | `width`/`height`, `preset`, `dpr` (all optional — omit all to get current) |
+| `browser_viewport` | Get or set viewport size; below 768 wide the page is a touch-screen phone and clicks tap | `width`/`height`, `preset`, `dpr` (all optional — omit all to get current) |
 | `browser_download_images` | Download images from elements | `selector` (required), `output_dir`, `fallback_screenshot` (optional) |
 
 ### AI
