@@ -6,14 +6,20 @@ Complete reference for all ATR browser commands with full flag documentation.
 
 ### start
 ```bash
-atr browser start [--port PORT]
+atr browser start [--port PORT] [--bind ADDR]
 ```
 
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--port` | HTTP server port | 9333 |
+| `--bind` | Listen address | 127.0.0.1 |
 
 Output includes server endpoint URL, PID, and state file location.
+
+The daemon authenticates nobody and drives a browser that may be logged in, so
+it listens on loopback only. `--bind 0.0.0.0` (or a LAN or tailnet address)
+lets anything that can reach that address drive the browser; it prints a
+warning when it does.
 
 ### stop
 ```bash

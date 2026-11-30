@@ -26,6 +26,7 @@ var (
 	browserJSONOutput   bool
 	browserEndpoint     string
 	browserPort         int
+	browserBind         string
 	browserDataDir      string
 	browserPersistFlag  bool
 	browserHeadless     bool
@@ -135,6 +136,7 @@ func newBrowserStartCmd() *cobra.Command {
 		RunE:  runBrowserStart,
 	}
 	cmd.Flags().IntVar(&browserPort, "port", 0, "Server port (default: 9333)")
+	cmd.Flags().StringVar(&browserBind, "bind", api.DefaultBind, "Listen address; the daemon authenticates nobody, so anything but loopback exposes the browser")
 	cmd.Flags().BoolVar(&browserPersistFlag, "persist-session", false,
 		"Keep cookies/sessions after browser closes")
 	cmd.Flags().StringVar(&browserDataDir, "data-dir", "",
@@ -214,7 +216,7 @@ func runBrowserStart(cmd *cobra.Command, args []string) error {
 			"Warning: --persist-session not set; cookies and logins are lost when this browser stops")
 	}
 
-	state, err := api.StartDaemon(browserPort)
+	state, err := api.StartDaemon(browserPort, browserBind)
 	if err != nil {
 		return err
 	}
@@ -326,6 +328,7 @@ func newBrowserServeCmd() *cobra.Command {
 		RunE:   runBrowserServe,
 	}
 	cmd.Flags().IntVar(&browserPort, "port", 9333, "Server port")
+	cmd.Flags().StringVar(&browserBind, "bind", api.DefaultBind, "Listen address")
 	return cmd
 }
 
@@ -337,6 +340,7 @@ func runBrowserServe(cmd *cobra.Command, args []string) error {
 
 	server, err := api.NewServer(api.ServerConfig{
 		Port:       browserPort,
+		Bind:       browserBind,
 		BrowserCfg: cfg.Behavior.Browser,
 		AppConfig:  cfg,
 	})

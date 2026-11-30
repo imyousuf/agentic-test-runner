@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +18,7 @@ type ComputerServer struct {
 	computer   *computer.Computer
 	httpServer *http.Server
 	endpoint   string
+	bind       string
 	mux        *http.ServeMux
 	mode       computer.Mode
 	appConfig  *config.Config // for LLM-powered features (computer ask)
@@ -26,7 +26,9 @@ type ComputerServer struct {
 
 // ComputerServerConfig holds configuration for the computer server.
 type ComputerServerConfig struct {
-	Port        int
+	Port int
+	// Bind is the listen address; empty means DefaultBind (loopback).
+	Bind        string
 	ComputerCfg config.ComputerConfig
 	// AppConfig is the full ATR config used by LLM-powered features such
 	// as `atr computer ask`. May be nil; ask endpoints will return an
@@ -52,6 +54,7 @@ func NewComputerServer(cfg ComputerServerConfig) (*ComputerServer, error) {
 	}
 	s := &ComputerServer{
 		computer:  c,
+		bind:      cfg.Bind,
 		mux:       http.NewServeMux(),
 		mode:      mode,
 		appConfig: cfg.AppConfig,
@@ -65,13 +68,12 @@ func (s *ComputerServer) Start(ctx context.Context, port int) error {
 	if port == 0 {
 		port = 9334
 	}
-	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	listener, endpoint, err := listen(s.bind, port)
 	if err != nil {
 		s.computer.Close()
-		return fmt.Errorf("failed to listen on port %d: %w", port, err)
+		return err
 	}
-	actualPort := listener.Addr().(*net.TCPAddr).Port
-	s.endpoint = fmt.Sprintf("http://localhost:%d", actualPort)
+	s.endpoint = endpoint
 
 	s.httpServer = &http.Server{
 		Handler:     s.mux,
@@ -136,8 +138,9 @@ func (s *ComputerServer) Shutdown() {
 // Computer returns the underlying computer instance.
 func (s *ComputerServer) Computer() *computer.Computer { return s.computer }
 
-// StartComputerDaemon starts the computer server as a background daemon process.
-func StartComputerDaemon(port int) (*ComputerState, error) {
+// StartComputerDaemon starts the computer server as a detached process
+// listening on bind:port. An empty bind means DefaultBind.
+func StartComputerDaemon(port int, bind string) (*ComputerState, error) {
 	existing, err := GetRunningComputerState()
 	if err != nil {
 		return nil, err
@@ -152,6 +155,9 @@ func StartComputerDaemon(port int) (*ComputerState, error) {
 	args := []string{"computer", "serve"}
 	if port != 0 {
 		args = append(args, "--port", fmt.Sprintf("%d", port))
+	}
+	if bind != "" {
+		args = append(args, "--bind", bind)
 	}
 	logPath, err := ComputerLogFilePath()
 	if err != nil {

@@ -23,6 +23,7 @@ var (
 	computerJSONOutput     bool
 	computerEndpoint       string
 	computerPort           int
+	computerBind           string
 	computerCountdownMode  string
 	computerCountdownSecs  int
 	computerNoGUI          bool
@@ -175,6 +176,7 @@ func newComputerStartCmd() *cobra.Command {
 		RunE:  runComputerStart,
 	}
 	cmd.Flags().IntVar(&computerPort, "port", 0, "Server port (default: 9334)")
+	cmd.Flags().StringVar(&computerBind, "bind", api.DefaultBind, "Listen address; the daemon authenticates nobody, so anything but loopback exposes the desktop")
 	cmd.Flags().StringVar(&computerCountdownMode, "countdown-mode", "", "Countdown mode: per-request, per-app, or off")
 	cmd.Flags().IntVar(&computerCountdownSecs, "countdown", 0, "Countdown seconds before each action (default: 3)")
 	cmd.Flags().BoolVar(&computerNoGUI, "no-gui", false, "Disable the GUI countdown overlay")
@@ -193,7 +195,7 @@ func runComputerStart(cmd *cobra.Command, args []string) error {
 		_ = os.Setenv("ATR_COMPUTER_GUI_ENABLED", "false")
 	}
 
-	state, err := api.StartComputerDaemon(computerPort)
+	state, err := api.StartComputerDaemon(computerPort, computerBind)
 	if err != nil {
 		return err
 	}
@@ -288,6 +290,7 @@ func newComputerServeCmd() *cobra.Command {
 		RunE:   runComputerServe,
 	}
 	cmd.Flags().IntVar(&computerPort, "port", 9334, "Server port")
+	cmd.Flags().StringVar(&computerBind, "bind", api.DefaultBind, "Listen address")
 	return cmd
 }
 
@@ -298,6 +301,7 @@ func runComputerServe(cmd *cobra.Command, args []string) error {
 	}
 	server, err := api.NewComputerServer(api.ComputerServerConfig{
 		Port:        computerPort,
+		Bind:        computerBind,
 		ComputerCfg: cfg.Computer,
 		AppConfig:   cfg,
 	})

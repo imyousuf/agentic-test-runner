@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -22,6 +21,7 @@ type Server struct {
 	browser    *browser.Browser
 	httpServer *http.Server
 	endpoint   string
+	bind       string
 	mux        *http.ServeMux
 	appConfig  *config.Config
 
@@ -34,7 +34,9 @@ type Server struct {
 
 // ServerConfig holds configuration for the server.
 type ServerConfig struct {
-	Port       int
+	Port int
+	// Bind is the listen address; empty means DefaultBind (loopback).
+	Bind       string
 	BrowserCfg config.BrowserConfig
 	AppConfig  *config.Config
 }
@@ -48,6 +50,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 
 	s := &Server{
 		browser:   b,
+		bind:      cfg.Bind,
 		mux:       http.NewServeMux(),
 		appConfig: cfg.AppConfig,
 	}
@@ -70,14 +73,12 @@ func (s *Server) Start(ctx context.Context, port int) error {
 	}
 
 	// Create listener
-	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	listener, endpoint, err := listen(s.bind, port)
 	if err != nil {
 		s.browser.Close()
-		return fmt.Errorf("failed to listen on port %d: %w", port, err)
+		return err
 	}
-
-	actualPort := listener.Addr().(*net.TCPAddr).Port
-	s.endpoint = fmt.Sprintf("http://localhost:%d", actualPort)
+	s.endpoint = endpoint
 
 	s.httpServer = &http.Server{
 		Handler:      s.mux,
@@ -149,8 +150,9 @@ func (s *Server) Browser() *browser.Browser {
 	return s.browser
 }
 
-// StartDaemon starts the server as a background daemon process.
-func StartDaemon(port int) (*BrowserState, error) {
+// StartDaemon starts the browser server as a detached process listening on
+// bind:port. An empty bind means DefaultBind.
+func StartDaemon(port int, bind string) (*BrowserState, error) {
 	// Check if already running
 	existing, err := GetRunningState()
 	if err != nil {
@@ -170,6 +172,9 @@ func StartDaemon(port int) (*BrowserState, error) {
 	args := []string{"browser", "serve"}
 	if port != 0 {
 		args = append(args, "--port", fmt.Sprintf("%d", port))
+	}
+	if bind != "" {
+		args = append(args, "--bind", bind)
 	}
 
 	// Open log file for daemon output (helps debug startup issues)
