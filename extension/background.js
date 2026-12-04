@@ -14,7 +14,6 @@
 const DEFAULT_PORT = 9333;
 const PING_MS = 20000; // keeps the socket and this MV3 worker alive
 const MAX_SNAPSHOT = 900 * 1024;
-const MAX_TABS = 500;
 
 let ws = null;
 let status = { state: "idle", detail: "" };
@@ -32,6 +31,7 @@ async function settings() {
     token: "",
     profile: "",
     sharedSites: [],
+    shareTabList: false, // "Let ATR see my open tabs": off unless turned on
   });
 }
 
@@ -43,21 +43,8 @@ async function sharedTabs() {
   return sharedTabs;
 }
 
-function originOf(url) {
-  try {
-    const u = new URL(url);
-    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
-    return u.origin;
-  } catch (e) {
-    return null;
-  }
-}
-
-function isShared(tab, s, st) {
-  const o = originOf(tab.url || "");
-  if (!o) return false;
-  return s.sharedSites.includes(o) || st[tab.id] === o;
-}
+// originOf, isShared and tabsToReport (what may be told to the daemon).
+importScripts("sharing.js");
 
 function setStatus(state, detail) {
   status = { state, detail: detail || "" };
@@ -275,20 +262,7 @@ function runExtract(spec) {
 }
 
 async function collectTabs() {
-  const s = await settings();
-  const st = await sharedTabs();
-  const all = await chrome.tabs.query({});
-  const out = [];
-  for (const t of all) {
-    if (t.incognito) continue;
-    const shared = isShared(t, s, st);
-    out.push({
-      tab_id: t.id, window_id: t.windowId, url: t.url || "", title: t.title || "",
-      active: !!t.active, shared, status: t.status || "", discarded: !!t.discarded,
-    });
-    if (out.length >= MAX_TABS) break;
-  }
-  return out;
+  return tabsToReport(await chrome.tabs.query({}), await settings(), await sharedTabs());
 }
 
 function sendTabs() {
@@ -330,6 +304,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         await connect({ code, label: browserName(), port });
         return { ok: true };
       }
+      case "share-tab-list":
+        await chrome.storage.local.set({ shareTabList: !!msg.on });
+        return { ok: true };
       case "request":
         return request(msg.kind, msg.url);
       case "disconnect":

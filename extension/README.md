@@ -31,22 +31,32 @@ The whole design, including the daemon side, is in
 | File | What it is |
 |---|---|
 | `manifest.json` | MV3 manifest. Its `key` fixes the extension ID to `ggahenbglefbfldmeooekandpabkkaln`, so an unpacked copy has the same ID everywhere, and the daemon can check it exactly. |
-| `background.js` | The service worker: the WebSocket to the daemon, the tab list, and `runExtract`, the only code that touches a page. |
+| `background.js` | The service worker: the WebSocket to the daemon, the badge, and `runExtract`, the only code that touches a page. |
+| `sharing.js` | What may be told to the daemon about tabs (pure functions; tested by `make extension-test`). |
+| `test/` | Node tests (`node --test`, no packages); not packaged. |
 | `popup.html`, `popup.js`, `popup.css` | Pairing, sharing the current tab or its site, the watched sites, and disconnecting. |
 
 Nothing is minified, bundled or vendored; there is no build step.
+`make extension-test` runs the tests with Node's built-in runner.
 
 ## Permissions, and why
 
 | Permission | Why |
 |---|---|
-| `tabs` | To list open tabs with their URL and title, and to mark shared tabs with a badge. |
+| `tabs` | To see which tabs you shared, to mark them with a badge, and, only if you turn on **Let ATR see my open tabs**, to list all your open tabs. |
 | `scripting` | To run `runExtract` in a tab you shared, in an isolated world (page script cannot see or change it). |
 | `storage` | The daemon port, this browser's token, and what you shared. Per-tab shares are kept in session storage and end when the browser closes. |
 | `alarms` | A 30-second alarm restarts the connection if Chrome stopped the service worker while idle. |
 | Optional host permissions (`https://*/*`, `http://*/*`) | **Requested one site at a time**, when you share a tab or a site from the popup, and only for that site. Nothing is granted at install. |
 
 Incognito windows are not allowed (`"incognito": "not_allowed"`).
+
+**What the daemon learns about your tabs.** By default, only the tabs you
+shared (their ID, URL and title). Anything that asks the daemon,
+`atr browser tabs` or an agent through MCP, sees only those. The toggle
+**Let ATR see my open tabs (titles and URLs)** at the bottom of the popup,
+off by default, sends the URL and title of every normal tab too, so an agent
+can see what you have open; it still reads no page you did not share.
 
 ## Load it unpacked
 

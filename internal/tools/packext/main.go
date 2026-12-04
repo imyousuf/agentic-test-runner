@@ -54,7 +54,13 @@ func run(src, outDir string) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || !packed(d.Name()) {
+		if d.IsDir() {
+			if path != src && d.Name() == "test" {
+				return filepath.SkipDir // the tests are not part of the extension
+			}
+			return nil
+		}
+		if !packed(d.Name()) {
 			return nil
 		}
 		rel, err := filepath.Rel(src, path)

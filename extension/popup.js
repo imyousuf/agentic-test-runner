@@ -80,10 +80,12 @@ async function render() {
   $("pair").classList.toggle("hidden", paired);
   $("paired").classList.toggle("hidden", !paired);
   $("footer").classList.toggle("hidden", !paired);
+  $("seeTabs").classList.toggle("hidden", !paired);
   if (status.state === "revoked" && !paired) $("pairError").textContent = "This browser was revoked. Pair it again.";
   if (status.state === "unpaired" && status.detail) $("pairError").textContent = status.detail;
   if (!paired) return;
 
+  $("shareList").checked = !!settings.shareTabList;
   const connected = status.state === "connected";
   const tab = await currentTab();
   const origin = tab ? originOf(tab.url || "") : null;
@@ -172,6 +174,7 @@ $("pairBtn").onclick = async () => {
 $("code").onkeydown = (e) => { if (e.key === "Enter") $("pairBtn").click(); };
 $("showAll").onclick = () => { showAll = true; render(); };
 $("disconnect").onclick = async () => { await ask({ cmd: "disconnect" }); render(); };
+$("shareList").onchange = async (e) => { await ask({ cmd: "share-tab-list", on: e.target.checked }); };
 $("help").href = README;
 chrome.runtime.onMessage.addListener((m) => { if (m.cmd === "status-changed") render(); });
 render();

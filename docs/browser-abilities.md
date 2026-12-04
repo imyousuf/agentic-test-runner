@@ -137,8 +137,12 @@ Nothing is watched without your consent, checked in two places:
 2. The daemon only schedules watchers on tabs reported as shared, and not on
    discarded tabs.
 
-Every normal (non-incognito) tab's URL and title is reported so
-`atr browser tabs` can list it; content is read only from shared tabs.
+By default the extension reports only shared tabs, so `atr browser tabs`
+and every agent asking through MCP see only those. The popup's **Let ATR
+see my open tabs (titles and URLs)**, off by default, adds every normal
+tab's URL and title; page content is still read only from shared tabs.
+Incognito tabs are never reported (`extension/sharing.js`, tested by
+`make extension-test`).
 
 ## Tabs from both browsers
 
@@ -390,6 +394,8 @@ with the unmodified manifest the share is refused and nothing is read.
   `atr watch approve <name>` to enable". The popup never approves code.
 - **Watched sites:** site, watcher, last check and Stop; five, then "Show
   all".
+- **Let ATR see my open tabs (titles and URLs):** a small toggle above the
+  footer, off by default.
 - **Footer:** Disconnect (revokes this profile on the daemon) and a link to
   the extension's README.
 - System UI font (Geist if installed; nothing is fetched), ATR's live-view
