@@ -148,7 +148,7 @@ Files Examined:
 - **[In-Page Agent HUD](docs/browser-hud.md)** - Agent panel inside the browser window, with leak-free password filling
 - **[Browser Live View](docs/remote-live-view.md)** - Watch and control the browser from a web page (`atr remote`)
 - **[MCP Server](docs/mcp-server.md)** - MCP protocol server for CLI tool integration
-- **[Browser Abilities](docs/browser-abilities.md)** - See your own browser's tabs and raise events (new mail, messages, texts) from tabs you share, through the [ATR extension](extension/README.md), served as MCP Events
+- **[Browser Abilities](docs/browser-abilities.md)** - Watch your own browser through the [ATR extension](extension/README.md): it follows nothing until you follow a window or share a tab, and approved watchers turn what they see there (new mail, messages, texts) into MCP Events
 - **[Architecture](docs/architecture.md)** - How ATR works internally
 - **[llms.txt](docs/llms.txt)** - Quick reference for AI agents
 

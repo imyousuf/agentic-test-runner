@@ -69,6 +69,18 @@ atr browser list-pages
 
 Lists all tabs with URLs and titles. Use global `--json` flag for structured output.
 
+### tabs
+```bash
+atr browser tabs [--source all|rod|extension] [--json]
+```
+
+Lists ATR's own tabs (`rod`) and, through the ATR extension, the tabs of the
+person's own browser (`extension`). The extension reports nothing until the
+person follows a window or shares a tab in its popup, so an empty extension
+list is normal; a note on stderr says why. These tabs can only be watched, never
+driven: `select-page`, `click` and the rest act on ATR's browser only. See
+`docs/browser-abilities.md`.
+
 ### select-page
 ```bash
 atr browser select-page <index>

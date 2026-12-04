@@ -190,6 +190,10 @@ function nonce() {
 
 async function handle(m, port, sock) {
   const st = sock.atr;
+  // Every await below can outlive the connection: a new pairing or a
+  // Disconnect replaces or clears ws meanwhile. A stale socket's step must
+  // then do nothing, or it would write back what that replaced.
+  const stale = () => sock !== ws;
   if (m.type === "challenge") {
     if (st.daemonNonce || typeof m.nonce !== "string") return;
     st.daemonNonce = m.nonce;
@@ -198,6 +202,7 @@ async function handle(m, port, sock) {
       // port learns nothing it can use, and cannot pose as the daemon.
       st.extNonce = nonce();
       const proof = await hmacHex(st.pair.code, `atr-pair-client|${st.daemonNonce}|${st.extNonce}`);
+      if (stale()) return;
       sock.send(JSON.stringify({ type: "pair", label: st.pair.label, nonce: st.extNonce, proof, version: VERSION }));
       return;
     }
@@ -205,11 +210,13 @@ async function handle(m, port, sock) {
     st.key = await sha256Hex(s.token);
     st.extNonce = nonce();
     const proof = await hmacHex(st.key, `atr-ext-client|${st.daemonNonce}|${st.extNonce}`);
+    if (stale()) return;
     sock.send(JSON.stringify({ type: "hello", profile: s.profile, nonce: st.extNonce, proof, version: VERSION }));
     return;
   }
   if (m.type === "welcome" && !st.authed && !st.pair && st.extNonce) {
     const want = await hmacHex(st.key, `atr-ext-daemon|${st.daemonNonce}|${st.extNonce}`);
+    if (stale()) return;
     if (m.proof !== want) {
       setStatus("disconnected", "something other than the ATR daemon answered on this port");
       sock.close();
@@ -219,13 +226,22 @@ async function handle(m, port, sock) {
   } else if (m.type === "paired" && !st.authed && st.pair && st.extNonce && m.token) {
     // Only the daemon that issued the code can prove it.
     const want = await hmacHex(st.pair.code, `atr-pair-daemon|${st.daemonNonce}|${st.extNonce}`);
+    if (stale()) return;
     if (m.proof !== want) {
       setStatus("unpaired", "something other than the ATR daemon answered on this port");
       sock.close();
       return;
     }
+    if (stale()) return;
+    st.authed = true; // before the write, so a Disconnect after it sees an authed socket
     await chrome.storage.local.set({ token: m.token, profile: m.profile, port });
-    st.authed = true;
+    if (stale()) {
+      // Disconnected or re-paired while the token was being saved: the
+      // newer choice wins.
+      const s = await settings();
+      if (s.token === m.token) await chrome.storage.local.set({ token: "", profile: "" });
+      return;
+    }
   } else if (!st.authed) {
     return; // nothing is obeyed before the daemon has proved itself
   }
