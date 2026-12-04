@@ -1,0 +1,64 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>ATR</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header>
+  <div class="brand">ATR <span id="profile" class="profile"></span></div>
+  <div class="conn"><span id="dot" class="dot"></span><span id="connText">…</span></div>
+</header>
+
+<main>
+  <section id="pair" class="hidden">
+    <label for="code" class="field-label">Pairing code from <code>atr extension pair</code></label>
+    <input id="code" type="text" autocomplete="off" spellcheck="false" placeholder="ABCD-EFGH">
+    <button id="pairBtn" class="primary">Pair</button>
+    <p id="pairError" class="error"></p>
+  </section>
+
+  <section id="paired" class="hidden">
+    <div class="card">
+      <div class="eyebrow">Current tab</div>
+      <div id="site" class="site"></div>
+      <label class="switch">
+        <input id="shareTab" type="checkbox" role="switch">
+        <span class="track" aria-hidden="true"></span>
+        <span>Share this tab</span>
+      </label>
+      <label class="switch small" title="Every tab in this window, including new ones, until you stop or close it">
+        <input id="followWindow" type="checkbox" role="switch">
+        <span class="track" aria-hidden="true"></span>
+        <span>Follow this whole window</span>
+      </label>
+      <div id="recipe" class="recipe hidden">
+        <div>Watching for: <span id="recipeName"></span></div>
+        <div id="recipeState" class="muted"></div>
+      </div>
+    </div>
+
+    <div class="eyebrow">Following</div>
+    <ul id="sites" class="sites"></ul>
+    <button id="showAll" class="link hidden">Show all</button>
+  </section>
+</main>
+
+<div id="seeTabs" class="see-tabs hidden">
+  <label class="switch small">
+    <input id="shareList" type="checkbox" role="switch">
+    <span class="track" aria-hidden="true"></span>
+    <span>Let ATR see my open tabs (titles and URLs)</span>
+  </label>
+</div>
+
+<footer id="footer" class="hidden">
+  <button id="disconnect" class="link">Disconnect</button>
+  <a id="help" target="_blank" rel="noopener">How it works</a>
+</footer>
+
+<script src="popup.js"></script>
+</body>
+</html>

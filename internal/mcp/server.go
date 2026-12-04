@@ -242,6 +242,12 @@ func (s *Server) executeTool(ctx context.Context, name string, args map[string]a
 		return s.executeComputerTool(ctx, name, args)
 	}
 
+	// browser_tabs does not start a browser just to list it: it reports the
+	// one already running, if any, and the daemon's extension tabs.
+	if name == "browser_tabs" {
+		return s.browserTabs(ctx, args)
+	}
+
 	// Lazy browser initialization
 	if s.browser == nil {
 		mcpLog("Initializing browser, cdpEndpoint=%q", s.cdpEndpoint)

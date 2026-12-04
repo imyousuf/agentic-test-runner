@@ -1,0 +1,200 @@
+/* SPDX-License-Identifier: Apache-2.0
+   The popup. Colours are ATR's live view palette (web/src/styles.css);
+   Geist is used if it is installed, never fetched. */
+
+:root {
+  --bg: #ffffff;
+  --surface: #f6f7f9;
+  --line: #dfe3e8;
+  --text: #1a1d21;
+  --dim: #5f6672;
+  --accent: #0f7b7b;
+  --accent-ink: #ffffff;
+  --accent-soft: #e2f1f1;
+  --ok: #1f8b45;
+  --danger: #c2352f;
+  --track: #c9ced6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17181b;
+    --surface: #1f2126;
+    --line: #2a2d33;
+    --text: #e8eaed;
+    --dim: #9aa0a6;
+    --accent: #4ec9c9;
+    --accent-ink: #06211f;
+    --accent-soft: #16302f;
+    --ok: #4ac26b;
+    --danger: #ff6b6b;
+    --track: #3a3e45;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body { overflow-x: hidden; }
+
+body {
+  width: 320px;
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.45 "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.brand { font-weight: 650; letter-spacing: 0.02em; }
+.profile { font-weight: 400; color: var(--dim); margin-left: 4px; }
+.conn { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--track); }
+.dot.ok { background: var(--ok); }
+.dot.bad { background: var(--danger); }
+
+main { padding: 10px 14px 0; }
+
+.hidden { display: none !important; }
+.muted { color: var(--dim); font-size: 12px; }
+.error { color: var(--danger); font-size: 12px; min-height: 1em; margin: 6px 0 0; }
+
+.field-label { display: block; margin-bottom: 6px; color: var(--dim); }
+input[type="text"] {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: 15px ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+input[type="text"]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+button { font: inherit; cursor: pointer; }
+button.primary {
+  margin-top: 10px;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+button.link, footer a {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--dim);
+  font-size: 12px;
+  text-decoration: none;
+}
+button.link:hover, footer a:hover { color: var(--text); text-decoration: underline; }
+
+.card {
+  padding: 8px 12px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.eyebrow {
+  margin-bottom: 4px;
+  color: var(--dim);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.site {
+  margin-bottom: 6px;
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A toggle: a checkbox drawn as a switch, in the one accent. */
+.switch { display: flex; align-items: center; gap: 10px; margin: 5px 0; cursor: pointer; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch .track {
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--track);
+  transition: background 0.15s;
+}
+.switch .track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s;
+}
+.switch input:checked + .track { background: var(--accent); }
+.switch input:checked + .track::after { transform: translateX(14px); }
+.switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.switch input:disabled ~ * { opacity: 0.45; cursor: default; }
+.switch.small { font-size: 12px; color: var(--dim); }
+.switch.small .track { width: 26px; height: 15px; }
+.switch.small .track::after { width: 11px; height: 11px; }
+.switch.small input:checked + .track::after { transform: translateX(11px); }
+
+.recipe {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.recipe code { color: var(--text); }
+
+.sites { list-style: none; margin: 0 0 6px; padding: 0; }
+.sites li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+}
+.sites li:last-child { border-bottom: 0; }
+.sites .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.sites .meta { grid-column: 1; color: var(--dim); font-size: 12px; }
+.sites button {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+}
+.sites button:hover { border-color: var(--danger); color: var(--danger); }
+.sites .empty { display: block; color: var(--dim); border: 0; }
+
+.see-tabs { padding: 0 14px 6px; }
+.see-tabs .switch { gap: 8px; font-size: 11.5px; }
+
+footer {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 14px 10px;
+  border-top: 1px solid var(--line);
+}

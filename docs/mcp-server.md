@@ -48,6 +48,7 @@ atr mcp serve [flags]
 |------|-------------|------------|
 | `browser_new_page` | Open a new tab | `url` (optional) |
 | `browser_list_pages` | List all open tabs | - |
+| `browser_tabs` | List tabs of the browser this server drives (if started) and of your own browser through the ATR extension paired with the running daemon; see [Browser Abilities](browser-abilities.md) | `source` (all, rod, extension) |
 | `browser_select_page` | Switch to tab by index | `index` (required) |
 | `browser_close_page` | Close tab by index | `index` (required) |
 

@@ -1020,3 +1020,79 @@ func HudDisable(_ context.Context, b *browser.Browser) (HudResult, error) {
 func HudStatus(_ context.Context, b *browser.Browser) (HudResult, error) {
 	return HudResult{Enabled: b.HudEnabled()}, nil
 }
+
+// --- Tabs across both browsers ---------------------------------------------
+
+// TabsRequest lists tabs of the rod browser and of the person's own browser
+// (through the ATR extension).
+type TabsRequest struct {
+	Source string `json:"source,omitempty" jsonschema:"enum=all,enum=rod,enum=extension" jsonschema_description:"Which browser: all (default), rod (the browser ATR drives) or extension (the person's own browser, through the ATR extension)"`
+}
+
+// TabInfo is one tab of either browser.
+type TabInfo struct {
+	// Source is "rod" for the browser ATR drives, "extension" for the
+	// person's own browser.
+	Source string `json:"source"`
+	// Ref names the tab across both: rod:<target-id> or ext:<profile>:<tab-id>.
+	Ref     string `json:"ref"`
+	Profile string `json:"profile,omitempty"`
+	Index   *int   `json:"index,omitempty"`
+	TabID   int    `json:"tab_id,omitempty"`
+	URL     string `json:"url"`
+	Title   string `json:"title"`
+	Active  bool   `json:"active"`
+	// Shared reports that the person shared this tab (or its site) for
+	// watching. Only extension tabs have it.
+	Shared  bool   `json:"shared,omitempty"`
+	Watcher string `json:"watcher,omitempty"`
+}
+
+// TabsResult is the tab list.
+type TabsResult struct {
+	Tabs  []TabInfo `json:"tabs"`
+	Count int       `json:"count"`
+	// Note says why the person's own browser is missing or empty, so an
+	// empty list is not mistaken for "no tabs open".
+	Note string `json:"note,omitempty"`
+}
+
+// ExtensionTab is an extension-reported tab, decoupled from the extension
+// package so ops stays free of transport.
+type ExtensionTab struct {
+	Profile string
+	TabID   int
+	URL     string
+	Title   string
+	Active  bool
+	Shared  bool
+	Watcher string
+}
+
+// Tabs merges the rod browser's pages (b may be nil when it is not running)
+// with the extension's tabs.
+func Tabs(_ context.Context, b *browser.Browser, ext []ExtensionTab, req TabsRequest) (TabsResult, error) {
+	src := req.Source
+	if src == "" {
+		src = "all"
+	}
+	if src != "all" && src != "rod" && src != "extension" {
+		return TabsResult{}, fmt.Errorf("source must be all, rod or extension, not %q", req.Source)
+	}
+	tabs := []TabInfo{}
+	if b != nil && src != "extension" {
+		for _, p := range b.ListPages() {
+			i := p.Index
+			tabs = append(tabs, TabInfo{Source: "rod", Ref: "rod:" + p.TargetID, Index: &i, URL: p.URL, Title: p.Title, Active: p.Current})
+		}
+	}
+	if src != "rod" {
+		for _, t := range ext {
+			tabs = append(tabs, TabInfo{
+				Source: "extension", Ref: fmt.Sprintf("ext:%s:%d", t.Profile, t.TabID), Profile: t.Profile,
+				TabID: t.TabID, URL: t.URL, Title: t.Title, Active: t.Active, Shared: t.Shared, Watcher: t.Watcher,
+			})
+		}
+	}
+	return TabsResult{Tabs: tabs, Count: len(tabs)}, nil
+}

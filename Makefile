@@ -1,4 +1,4 @@
-.PHONY: build web install clean test lint fmt help \
+.PHONY: build web extension extension-test install clean test lint fmt help \
 	build-linux-amd64 build-linux-arm64 \
 	build-darwin-amd64 build-darwin-arm64 \
 	build-windows-amd64 build-windows-arm64 \
@@ -64,6 +64,15 @@ web:
 # and commit the result; CI's web-assets job fails if that was forgotten.
 web/dist/index.html:
 	@$(MAKE) web
+
+## extension: Package the browser extension (extension/) into bin/atr-extension-<version>.zip
+##            reproducibly: same sources, same bytes. Load extension/ unpacked for development.
+extension: | $(BUILD_DIR)
+	$(GOCMD) run ./internal/tools/packext extension $(BUILD_DIR)
+
+## extension-test: Test the extension's own logic (needs Node 18+; no packages)
+extension-test:
+	node --test extension/test/*.test.js
 
 ## build: Build the binary (run "make web" first: web/dist is embedded)
 build: web/dist/index.html | $(BUILD_DIR)

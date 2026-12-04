@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+**Browser abilities, watch tier** ([docs](docs/browser-abilities.md)). A
+Manifest V3 extension in `extension/` connects your own Chrome, Edge or Brave
+to the browser daemon over a loopback WebSocket, paired with a one-time code
+(`atr extension pair`, `list`, `revoke`). It follows nothing until you tell
+it to: in its popup you follow a window (every tab in it, including new ones,
+for this browser session) or share a single tab. It reports only those tabs
+(all your tabs only if you turn that on too), and for them it reads what
+approved watchers ask for.
+`atr browser tabs` (and `browser_tabs` over REST and MCP) lists both
+browsers with a `source` field. Watchers are recipes with a pure JavaScript
+`detect` run in a sealed goja runtime, and run only while their digest is
+approved (`atr watch add|show|approve|revoke|remove|list|status`); Gmail,
+LinkedIn messaging and Google Messages recipes are built in. Events are
+CloudEvents served from the daemon's `/mcp` endpoint with the MCP Events
+extension (`events/list`, `events/poll`, `events/stream`), behind a bearer
+token (`atr events info`). `make extension` packages the extension
+reproducibly. The daemon's request guard makes one exception, for the
+extension's socket from its exact origin, which must still present its token.
+
 ### Breaking
 
 Browser and computer primitives now share canonical request structs in

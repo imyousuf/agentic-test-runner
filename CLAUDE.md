@@ -244,6 +244,46 @@ browser. Notes for anyone touching it:
 - The HUD is deliberately **not exposed over MCP** — an agent enabling an
   in-page panel for itself is not a useful operation.
 
+### Browser Abilities (`extension/`, `internal/extension`, `internal/watcher`, `internal/mcpevents`)
+
+The watch tier: an MV3 extension in the person's own browser connects to the
+browser daemon; watchers raise events served at the daemon's `/mcp`
+(MCP Events, revision 2026-07-28). See `docs/browser-abilities.md`.
+
+- The daemon's guard has **one** exception (`guardWith` + `extensionCrossOK`):
+  `GET /api/v1/extension/ws` from an exactly allowed extension origin. The
+  origin is not authentication; the first socket message must carry the
+  paired token (or a pairing code). Do not widen it to other routes.
+- The extension **follows nothing by default**. A tab is shared only while
+  it is in a window the person follows, or stays on the site they shared it
+  at; both live in session storage, so a restart follows nothing again.
+  `extension/sharing.js` decides it, tested by `make extension-test`. Do not
+  add anything that follows a tab, window or site without the person asking
+  for it in the popup, or that outlives the browser session.
+- The extension sends **data**, never code: `runExtract` in
+  `extension/background.js` is the only code that touches a page.
+- `internal/watcher` runs `detect` in its own sealed goja runtime with only
+  `watch.*`. Never give it testscript's `atr` library or any host I/O.
+- A watcher runs only while `Store.State` says its current digest is
+  approved, checked on every run. Built-ins included.
+- Only approved recipes compete for a tab in `Engine.choose`, and only they
+  are ever checked against the page. Approval is the owner's review, not a
+  boundary against a local agent; what a watcher can read is bounded by what
+  the person follows in the extension.
+- Anything from the person's own browser (extension tabs in `/api/v1/tabs`,
+  `/api/v1/watch/status`, `/mcp`) is answered only with the bearer token in
+  `~/.atr/mcp-token`. The CLI and `atr mcp serve` send it only on those
+  routes and only after the daemon proves, on that request and bound to its
+  own port, that it holds it (`api.TokenFor`, `/api/v1/whoami`); never cache
+  that answer. The rest of the REST API stays as it was.
+- The extension never sends its token or the pairing code: a challenge and
+  HMAC proofs both ways, keyed by the token's hash or by the code
+  (`internal/extension/hub.go`). It acts on nothing, and sends nothing, before
+  the daemon's proof checks out; `send` writes only to the current,
+  authenticated socket, and every change to what is followed goes through
+  `mutate`.
+- Events are page content: data, never instructions.
+
 ### Claude Code Integration
 
 - `.mcp.json` — Registers ATR as an MCP server

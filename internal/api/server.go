@@ -30,6 +30,10 @@ type Server struct {
 	hudMu      sync.Mutex
 	hudSession *agent.HudSession
 	hudLLM     llm.Client
+
+	// The watch tier: the extension in the person's own browser, watchers
+	// and the MCP Events endpoint (abilities.go).
+	abilities *abilities
 }
 
 // ServerConfig holds configuration for the server.
@@ -48,14 +52,22 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		return nil, fmt.Errorf("failed to create browser: %w", err)
 	}
 
+	ab, err := newAbilities()
+	if err != nil {
+		return nil, fmt.Errorf("failed to set up the extension and watchers: %w", err)
+	}
+
 	s := &Server{
 		browser:   b,
 		bind:      cfg.Bind,
 		mux:       http.NewServeMux(),
 		appConfig: cfg.AppConfig,
+		abilities: ab,
 	}
 
+	s.initAbilitiesMCP()
 	s.registerRoutes()
+	s.registerAbilityRoutes()
 
 	return s, nil
 }
@@ -81,7 +93,7 @@ func (s *Server) Start(ctx context.Context, port int) error {
 	s.endpoint = endpoint
 
 	s.httpServer = &http.Server{
-		Handler:      guard(s.bind, s.mux),
+		Handler:      guardWith(s.bind, s.mux, s.extensionCrossOK),
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 120 * time.Second,
 	}
@@ -100,6 +112,8 @@ func (s *Server) Start(ctx context.Context, port int) error {
 		}
 		return fmt.Errorf("failed to save state: %w", err)
 	}
+
+	s.startAbilities()
 
 	// Start server
 	go func() {
@@ -129,6 +143,8 @@ func (s *Server) Wait() {
 func (s *Server) Shutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+
+	s.stopAbilities()
 
 	if s.httpServer != nil {
 		if err := s.httpServer.Shutdown(ctx); err != nil && err != http.ErrServerClosed {

@@ -213,6 +213,7 @@ atr browser new-page [url]        # Open new tab
 atr browser list-pages            # List all tabs
 atr browser select-page <index>   # Switch to tab
 atr browser close-page <index>    # Close tab
+atr browser tabs [--source all|rod|extension]   # Tabs of both browsers (rod + your own, via the extension)
 ```
 
 ### Interaction
@@ -761,6 +762,27 @@ claude -p "Navigate to example.com" \
 See [MCP Server Documentation](mcp-server.md) for detailed usage.
 
 ---
+
+## atr extension, atr watch, atr events
+
+Your own browser, through the ATR extension. See
+[Browser Abilities](browser-abilities.md).
+
+```bash
+atr extension pair                # One-time 8-character code for the extension's popup (5 minutes)
+atr extension list [--json]       # Paired browser profiles, connected or not
+atr extension revoke <profile>    # Drop a profile's token and close its connection
+
+atr watch list                    # Watchers (built-in and added) and whether approved
+atr watch show <name>             # Full recipe and its SHA-256 digest
+atr watch add <file>              # Add or replace a watcher; it stays off until approved
+atr watch approve <name> [--digest sha256:...]  # Approve exactly the digest shown
+atr watch revoke <name>           # Withdraw approval
+atr watch remove <name>           # Delete an added watcher
+atr watch status [--json]         # What runs on each shared tab, and why not
+
+atr events info                   # The daemon's /mcp endpoint (MCP Events) and its token file
+```
 
 ## atr config
 

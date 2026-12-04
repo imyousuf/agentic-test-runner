@@ -70,6 +70,7 @@ Once running, use navigation and interaction commands to control the browser.
 |---------|-------------|
 | `atr browser new-page [url]` | Open new tab |
 | `atr browser list-pages` | List all tabs |
+| `atr browser tabs` | Tabs of ATR's browser and of the person's own browser (only what they follow or share in the ATR extension); read-only |
 | `atr browser select-page <index>` | Switch to tab (0-based) |
 | `atr browser close-page <index>` | Close tab |
 
