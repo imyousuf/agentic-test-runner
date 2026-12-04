@@ -117,10 +117,12 @@ function mutate(fn) {
 }
 
 async function connect(pair) {
+  // Every connection belongs to the decision current when it was asked for;
+  // one overtaken while it waited here (by a Disconnect or a pairing) opens
+  // nothing.
+  const gen = pair ? pair.gen : credGen;
   const s = await settings();
-  // A pairing overtaken (by a Disconnect or another pairing) while it waited
-  // here opens nothing.
-  if (pair && pair.gen !== credGen) return;
+  if (gen !== credGen) return;
   if (!pair && !s.token) {
     setStatus("unpaired");
     return;
@@ -140,7 +142,7 @@ async function connect(pair) {
   // the handshake in internal/extension/hub.go). Whatever else may be
   // listening on the port while the daemon is down learns nothing and gets
   // nothing done.
-  sock.atr = { pair, authed: false, gen: pair ? pair.gen : credGen };
+  sock.atr = { pair, authed: false, gen };
   sock.onmessage = (ev) => {
     let m;
     try { m = JSON.parse(ev.data); } catch (e) { return; }
@@ -245,9 +247,8 @@ async function handle(m, port, sock) {
   } else if (m.type === "paired" && !st.authed && st.pair && st.extNonce && m.token) {
     // Only the daemon that issued the code can prove it.
     const want = await hmacHex(st.pair.code, `atr-pair-daemon|${st.daemonNonce}|${st.extNonce}`);
-    if (stale()) return;
     if (m.proof !== want) {
-      setStatus("unpaired", "something other than the ATR daemon answered on this port");
+      if (!stale()) setStatus("unpaired", "something other than the ATR daemon answered on this port");
       sock.close();
       return;
     }
@@ -256,9 +257,14 @@ async function handle(m, port, sock) {
       await chrome.storage.local.set({ token: m.token, profile: m.profile, port });
       return true;
     });
-    // Saved, the pairing stands even if this connection has since dropped:
-    // the next connect uses it.
-    if (!saved || stale()) return;
+    // Decided by the counter alone, not by whether this connection is still
+    // up: a valid pairing that arrived just as the connection dropped is
+    // kept, and the next connect uses it.
+    if (!saved) return;
+    if (stale()) {
+      if (!ws) connect(); // carry on with the saved token on a new connection
+      return;
+    }
     st.authed = true;
   } else if (!st.authed) {
     return; // nothing is obeyed before the daemon has proved itself
