@@ -121,7 +121,10 @@ async function connect(pair) {
   // one overtaken while it waited here (by a Disconnect or a pairing) opens
   // nothing.
   const gen = pair ? pair.gen : credGen;
-  const s = await settings();
+  // Read in the queue, so a wipe already queued (Disconnect, revoke, a new
+  // pairing) has happened: an old token is never picked up after the
+  // decision that dropped it.
+  const s = await mutate(() => settings());
   if (gen !== credGen) return;
   if (!pair && !s.token) {
     setStatus("unpaired");
@@ -356,7 +359,8 @@ async function extract(m) {
     const snapshot = res && res.result;
     if (!snapshot) return { ...reply, ok: false, error: "the page returned nothing" };
     const now = await chrome.tabs.get(m.tab_id).catch(() => null);
-    if (!now || !isShared({ ...now, url: snapshot.url }, await sharedTabs(), await followedWindows())) {
+    const still = await mutate(async () => !!now && isShared({ ...now, url: snapshot.url }, await sharedTabs(), await followedWindows()));
+    if (!still) {
       return { ...reply, ok: false, error: "the tab stopped being shared while it was read" };
     }
     if (new TextEncoder().encode(JSON.stringify(snapshot)).length > MAX_SNAPSHOT) {
@@ -432,7 +436,9 @@ function sendTabs() {
     updateBadges();
     const sock = ws;
     if (!sock || !sock.atr || !sock.atr.authed) return;
-    send({ type: "tabs", tabs: await collectTabs() }, sock);
+    // Collected and sent in the queue: a change to what is followed that
+    // came first is in it, and one that comes after sends a fresh list.
+    await mutate(async () => send({ type: "tabs", tabs: await collectTabs() }, sock));
   }, 300);
 }
 
@@ -448,11 +454,14 @@ chrome.tabs.onUpdated.addListener(async (id, change) => {
   // Without the "tabs" permission Chrome hides the URL of a page on a site
   // the extension may not read, so ask for the tab rather than trust
   // change.url: no URL means it left.
+  // The URL that came with this event is taken now, so leaving and coming
+  // straight back still ends the share.
+  const left = change.url !== undefined ? originOf(change.url) : undefined;
   await mutate(async () => {
     const st = await sharedTabs();
     if (st[id]) {
-      const t = await chrome.tabs.get(id).catch(() => null);
-      if (!t || originOf(t.url || "") !== st[id]) {
+      const t = left === undefined ? await chrome.tabs.get(id).catch(() => null) : null;
+      if (left !== undefined ? left !== st[id] : (!t || originOf(t.url || "") !== st[id])) {
         delete st[id];
         await chrome.storage.session.set({ sharedTabs: st });
       }
@@ -501,6 +510,13 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         // Taken now, before any wait: a Disconnect or another pairing that
         // comes while this one is still starting moves credGen past it.
         const gen = ++credGen;
+        // The old connection ends now, before any wait, so nothing granted
+        // from here on reaches the daemon it was talking to; its token goes
+        // with it.
+        if (ws) { const old = ws; ws = null; old.onclose = null; old.close(); }
+        clearTimeout(retryTimer);
+        clearInterval(pingTimer);
+        mutate(() => chrome.storage.local.set({ token: "", profile: "" }));
         await forgetEverything(); // queued before the connection is opened
         await connect({ code, label: browserName(), port, gen });
         return { ok: true };
