@@ -111,6 +111,9 @@ function mutate(fn) {
 
 async function connect(pair) {
   const s = await settings();
+  // A pairing overtaken (by a Disconnect or another pairing) while it waited
+  // here opens nothing.
+  if (pair && pair.gen !== credGen) return;
   if (!pair && !s.token) {
     setStatus("unpaired");
     return;
@@ -130,7 +133,7 @@ async function connect(pair) {
   // the handshake in internal/extension/hub.go). Whatever else may be
   // listening on the port while the daemon is down learns nothing and gets
   // nothing done.
-  sock.atr = { pair, authed: false, gen: credGen };
+  sock.atr = { pair, authed: false, gen: pair ? pair.gen : credGen };
   sock.onmessage = (ev) => {
     let m;
     try { m = JSON.parse(ev.data); } catch (e) { return; }
@@ -485,9 +488,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         // The port is saved only once the pairing succeeds ("paired"), so a
         // mistyped one never gets the old token sent to it.
         const port = Number(msg.port) || DEFAULT_PORT;
-        credGen++; // a slower, earlier pairing must not land after this one
+        // Taken now, before any wait: a Disconnect or another pairing that
+        // comes while this one is still starting moves credGen past it.
+        const gen = ++credGen;
         await forgetEverything();
-        await connect({ code, label: browserName(), port });
+        await connect({ code, label: browserName(), port, gen });
         return { ok: true };
       }
       case "share-tab-list":
