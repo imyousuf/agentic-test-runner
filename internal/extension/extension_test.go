@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -132,7 +133,8 @@ func TestStoreModeOriginAndRevoke(t *testing.T) {
 		t.Fatalf("name %q", p.Name)
 	}
 	fi, err := os.Stat(path)
-	if err != nil || fi.Mode().Perm() != 0o600 {
+	// Windows has no Unix permission bits; Go reports 0666 there.
+	if err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("token file mode %v %v", fi.Mode(), err)
 	}
 	raw, _ := os.ReadFile(path)

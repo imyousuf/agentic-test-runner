@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -308,7 +309,8 @@ func TestApprovalBindsTheDigest(t *testing.T) {
 		t.Fatal("not approved")
 	}
 	fi, _ := os.Stat(filepath.Join(s.Dir, approvalsFile))
-	if fi.Mode().Perm() != 0o600 {
+	// Windows has no Unix permission bits; Go reports 0666 there.
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("approvals mode %v", fi.Mode())
 	}
 	// An edit (here: by an agent re-adding the file) un-approves it.
