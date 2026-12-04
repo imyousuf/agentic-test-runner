@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"golang.org/x/net/publicsuffix"
 	"net/url"
 	"regexp"
 	"strings"
@@ -136,6 +137,13 @@ func (r *Recipe) Validate() error {
 	for _, h := range r.Match.Hosts {
 		if h == "" || strings.ContainsAny(h, "/:") || strings.Count(h, "*") > 1 || (strings.Contains(h, "*") && !strings.HasPrefix(h, "*.")) {
 			return fmt.Errorf("recipe %s: bad host %q", r.Name, h)
+		}
+		// A wildcard must stay inside one site: *.google.com, never *.com
+		// or *.co.uk, which would match every site under a public suffix.
+		if rest, ok := strings.CutPrefix(h, "*."); ok {
+			if ps, _ := publicsuffix.PublicSuffix(rest); ps == rest {
+				return fmt.Errorf("recipe %s: host %q matches every site under %s; name the site", r.Name, h, rest)
+			}
 		}
 	}
 	for _, p := range r.Match.PathPrefixes {

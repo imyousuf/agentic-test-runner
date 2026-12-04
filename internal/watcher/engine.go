@@ -123,7 +123,8 @@ func (e *Engine) Reload() {
 	e.loadErr = msgs
 	if changed {
 		for _, st := range e.tabs {
-			st.selected = "" // choose again
+			st.selected = "" // choose again, now
+			st.NextRun = time.Time{}
 		}
 	}
 	after := typeNames(recipes)
@@ -216,7 +217,7 @@ func (e *Engine) pass(ctx context.Context) {
 			e.tabs[k] = st
 		}
 		st.URL = t.URL
-		if st.running || now.Before(st.NextRun) && st.selected == stripFragment(t.URL) {
+		if st.running || !runsNow(st, t.URL, now) {
 			continue
 		}
 		st.running = true
@@ -234,6 +235,20 @@ func (e *Engine) pass(ctx context.Context) {
 		tab := findTab(tabs, st.Profile, st.TabID)
 		go e.run(ctx, st, tab, recipes)
 	}
+}
+
+// runsNow reports whether a tab is due. A tab that moved to another URL is
+// read again before its interval is up, so a new page is picked up promptly,
+// but not while it is backing off and not more than once per MinInterval: a
+// page that rewrites its URL in a loop must not get itself read every tick.
+func runsNow(st *tabState, url string, now time.Time) bool {
+	if !now.Before(st.NextRun) {
+		return true
+	}
+	if st.selected == stripFragment(url) || st.Failures > 0 {
+		return false
+	}
+	return !now.Before(st.LastRun.Add(MinInterval))
 }
 
 func findTab(tabs []extension.Tab, profile string, id int) extension.Tab {
@@ -272,7 +287,9 @@ func (e *Engine) run(ctx context.Context, st *tabState, tab extension.Tab, recip
 	defer cancel()
 
 	e.mu.Lock()
-	needSelect := st.selected != stripFragment(tab.URL) || st.recipe == nil
+	// A refused watcher is chosen again each time, so approving another one
+	// for the page takes effect without the page having to change.
+	needSelect := st.selected != stripFragment(tab.URL) || st.recipe == nil || st.Status == StatusRefused
 	e.mu.Unlock()
 
 	var recipe *Recipe
@@ -419,12 +436,27 @@ func landmarksPresent(snapshot json.RawMessage, landmarks []string) error {
 // choose selects a recipe for a tab: the most specific URL match, then
 // landmarks, then the tie-breaker, then the name. Selection is deterministic
 // without a tie-breaker.
+//
+// Only approved recipes compete, and only they are ever checked against the
+// page: an unapproved one can neither take a tab from an approved one nor get
+// a landmark read for it. With no approved match, the first unapproved one by
+// name is returned, unread, so the status can say what to approve.
 func (e *Engine) choose(ctx context.Context, tab extension.Tab, recipes []*Recipe) (*Recipe, string, string) {
-	cands := Choose(recipes, tab.URL)
-	switch len(cands) {
-	case 0:
+	var approved []*Recipe
+	for _, r := range recipes {
+		if e.Store.State(r) == Approved {
+			approved = append(approved, r)
+		}
+	}
+	cands := Choose(approved, tab.URL)
+	if len(cands) == 0 {
+		if unapproved := Choose(recipes, tab.URL); len(unapproved) > 0 {
+			sort.Slice(unapproved, func(i, j int) bool { return unapproved[i].Name < unapproved[j].Name })
+			return unapproved[0], "", ""
+		}
 		return nil, StatusNoRecipe, ""
-	case 1:
+	}
+	if len(cands) == 1 {
 		return cands[0], "", ""
 	}
 

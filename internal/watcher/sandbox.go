@@ -32,8 +32,14 @@ it. So it runs with nothing:
   - the call is interrupted after Limits.Timeout, and inputs and outputs are
     bounded.
 
-goja interruption is cooperative but reliable for JavaScript loops; heap
-growth is bounded only indirectly, by the input size and the time limit.
+goja interruption is cooperative: it lands between JavaScript steps, not
+inside one Go call. So the host helpers stop their own loops once the time is
+up and cap how much they convert, the answer is walked in JavaScript (which
+can be interrupted) for depth and size before it is turned into JSON, and the
+builtins that make one huge string in a single step (repeat, padStart,
+padEnd) are capped. Memory is still not strictly bounded: a loop that doubles
+a string reaches a gigabyte in thirty steps, inside the time limit. Approval
+is what stands between a page and such code; the limits are for mistakes.
 */
 
 // Limits bound one detect call.
@@ -81,9 +87,47 @@ const prelude = `(function () {
     Object.defineProperty(protos[i], "constructor", {value: undefined, writable: false, configurable: false});
   }
 })();
+(function () {
+  var cap = 1 << 20;
+  var S = String.prototype, repeat = S.repeat, padStart = S.padStart, padEnd = S.padEnd;
+  var tooLong = function () { throw new RangeError("string over " + cap + " characters"); };
+  Object.defineProperty(S, "repeat", {value: function (n) {
+    if (String(this).length * Number(n) > cap) tooLong();
+    return repeat.call(this, n);
+  }, writable: false, configurable: false});
+  Object.defineProperty(S, "padStart", {value: function (n, f) {
+    if (Number(n) > cap) tooLong();
+    return padStart.call(this, n, f);
+  }, writable: false, configurable: false});
+  Object.defineProperty(S, "padEnd", {value: function (n, f) {
+    if (Number(n) > cap) tooLong();
+    return padEnd.call(this, n, f);
+  }, writable: false, configurable: false});
+})();
 delete globalThis.eval;
 delete globalThis.Function;
 `
+
+// checker walks detect's answer before it is turned into JSON, which
+// happens in one Go call that cannot be interrupted and slows down with the
+// square of the depth. It is made before the script runs, so the script
+// cannot replace what it uses.
+const checker = `(function () {
+  var keys = Object.keys;
+  return function (v) {
+    var n = 0;
+    function walk(x, d) {
+      if (d > 32) throw new RangeError("detect's answer is nested more than 32 deep");
+      if (++n > 100000) throw new RangeError("detect's answer has more than 100000 values");
+      if (typeof x === "string" && x.length > (1 << 20)) throw new RangeError("detect's answer has a string over 1 MiB");
+      if (x !== null && typeof x === "object") {
+        var ks = keys(x);
+        for (var i = 0; i < ks.length; i++) walk(x[ks[i]], d + 1);
+      }
+    }
+    walk(v, 0);
+  };
+})()`
 
 // Detect runs source's detect(prev, snapshot). prev is nil on a watcher's
 // first reading.
@@ -114,11 +158,19 @@ func Detect(ctx context.Context, source string, prev, snapshot json.RawMessage, 
 	if !ok {
 		return Output{}, fmt.Errorf("%w: no JSON.stringify", ErrDetect)
 	}
-	if err := installWatch(vm, &out, lim); err != nil {
+	if err := installWatch(ctx, vm, &out, lim); err != nil {
 		return Output{}, err
 	}
 	if _, err := vm.RunString(prelude); err != nil {
 		return Output{}, fmt.Errorf("%w: sealing runtime: %v", ErrDetect, err)
+	}
+	checkV, err := vm.RunString(checker)
+	if err != nil {
+		return Output{}, fmt.Errorf("%w: sealing runtime: %v", ErrDetect, err)
+	}
+	check, ok := goja.AssertFunction(checkV)
+	if !ok {
+		return Output{}, fmt.Errorf("%w: no checker", ErrDetect)
 	}
 
 	program, err := goja.Compile("detect.js", source, true)
@@ -147,6 +199,9 @@ func Detect(ctx context.Context, source string, prev, snapshot json.RawMessage, 
 	if res == nil || goja.IsUndefined(res) || goja.IsNull(res) {
 		return out, nil
 	}
+	if _, err := check(goja.Undefined(), res); err != nil {
+		return Output{}, scriptError(err)
+	}
 	js, err := stringify(goja.Undefined(), res)
 	if err != nil {
 		return Output{}, scriptError(err)
@@ -156,7 +211,10 @@ func Detect(ctx context.Context, source string, prev, snapshot json.RawMessage, 
 		return Output{}, fmt.Errorf("%w: detect must return an array of events", ErrDetect)
 	}
 	if len(raw) > lim.MaxEvents {
-		return Output{}, fmt.Errorf("%w: %d events in one reading (limit %d)", ErrDetect, len(raw), lim.MaxEvents)
+		// Keep the first ones rather than fail: failing would leave prev
+		// where it was, and the same flood would come back on every reading.
+		out.Logs = append(out.Logs, fmt.Sprintf("%d events in one reading; kept the first %d", len(raw), lim.MaxEvents))
+		raw = raw[:lim.MaxEvents]
 	}
 	for i, r := range raw {
 		if len(r) > lim.MaxEventBytes {
@@ -201,15 +259,12 @@ func scriptError(err error) error {
 	if errors.As(err, &interrupted) {
 		return fmt.Errorf("%w: timed out", ErrDetect)
 	}
-	msg := err.Error()
-	if len(msg) > 300 {
-		msg = msg[:300]
-	}
+	msg := clip(err.Error(), 300)
 	return fmt.Errorf("%w: %s", ErrDetect, msg)
 }
 
 // installWatch binds the watch.* library: pure helpers and a bounded log.
-func installWatch(vm *goja.Runtime, out *Output, lim Limits) error {
+func installWatch(ctx context.Context, vm *goja.Runtime, out *Output, lim Limits) error {
 	w := vm.NewObject()
 	set := func(name string, fn func(goja.FunctionCall) goja.Value) error {
 		return w.Set(name, fn)
@@ -218,12 +273,21 @@ func installWatch(vm *goja.Runtime, out *Output, lim Limits) error {
 	// watch.newItems(prev, cur, key) returns the items of cur whose key
 	// field was not in prev. key may be a field name or an array of names,
 	// joined.
+	//
+	// Its loops stop once the time is up (the interrupt then lands as soon
+	// as it returns), and items compared whole, without a key, may add up to
+	// at most twice the input limit.
 	if err := set("newItems", func(c goja.FunctionCall) goja.Value {
-		keyOf := keyFunc(vm, c.Argument(2))
+		budget := 2 * lim.MaxInput
+		keyOf := keyFunc(vm, c.Argument(2), func(n int) {
+			if budget -= n; budget < 0 {
+				panic(vm.NewTypeError("watch.newItems: the items are too large to compare whole; pass a key"))
+			}
+		})
 		seen := map[string]bool{}
-		forEach(vm, c.Argument(0), func(v goja.Value) { seen[keyOf(v)] = true })
+		forEach(ctx, vm, c.Argument(0), func(v goja.Value) { seen[keyOf(v)] = true })
 		var fresh []any
-		forEach(vm, c.Argument(1), func(v goja.Value) {
+		forEach(ctx, vm, c.Argument(1), func(v goja.Value) {
 			if k := keyOf(v); !seen[k] {
 				seen[k] = true
 				fresh = append(fresh, v)
@@ -267,10 +331,7 @@ func installWatch(vm *goja.Runtime, out *Output, lim Limits) error {
 		for _, a := range c.Arguments {
 			parts = append(parts, a.String())
 		}
-		line := strings.Join(parts, " ")
-		if len(line) > 300 {
-			line = line[:300]
-		}
+		line := clip(strings.Join(parts, " "), 300)
 		out.Logs = append(out.Logs, line)
 		return goja.Undefined()
 	}); err != nil {
@@ -284,22 +345,36 @@ func installWatch(vm *goja.Runtime, out *Output, lim Limits) error {
 	return err
 }
 
-func forEach(vm *goja.Runtime, list goja.Value, fn func(goja.Value)) {
+func forEach(ctx context.Context, vm *goja.Runtime, list goja.Value, fn func(goja.Value)) {
 	if list == nil || goja.IsUndefined(list) || goja.IsNull(list) {
 		return
 	}
 	obj := list.ToObject(vm)
 	n := int(obj.Get("length").ToInteger())
 	for i := 0; i < n && i < 10000; i++ {
+		if ctx.Err() != nil {
+			return // out of time: the interrupt lands when this returns
+		}
 		fn(obj.Get(fmt.Sprint(i)))
 	}
 }
 
-func keyFunc(vm *goja.Runtime, key goja.Value) func(goja.Value) string {
+// clip cuts s to at most n bytes without splitting a character.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func keyFunc(vm *goja.Runtime, key goja.Value, spend func(int)) func(goja.Value) string {
 	var fields []string
 	if key != nil && !goja.IsUndefined(key) && !goja.IsNull(key) {
 		if obj, ok := key.(*goja.Object); ok && obj.ClassName() == "Array" {
-			forEach(vm, key, func(v goja.Value) { fields = append(fields, v.String()) })
+			forEach(context.Background(), vm, key, func(v goja.Value) { fields = append(fields, v.String()) })
 		} else {
 			fields = []string{key.String()}
 		}
@@ -314,6 +389,7 @@ func keyFunc(vm *goja.Runtime, key goja.Value) func(goja.Value) string {
 		}
 		if len(fields) == 0 {
 			b, _ := json.Marshal(obj.Export())
+			spend(len(b))
 			return string(b)
 		}
 		parts := make([]string, len(fields))

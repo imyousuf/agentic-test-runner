@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -82,9 +83,41 @@ func TestSandboxTimesOut(t *testing.T) {
 	}
 }
 
+func TestSandboxKeepsTheFirstEventsOfAFlood(t *testing.T) {
+	out, err := Detect(context.Background(), `function detect() { var a=[]; for (var i=0;i<30;i++) a.push({data:{i:i}}); return a; }`, nil, json.RawMessage(`{}`), Limits{})
+	if err != nil || len(out.Events) != DefaultLimits.MaxEvents || len(out.Logs) != 1 {
+		t.Fatalf("%d events, logs %v, %v", len(out.Events), out.Logs, err)
+	}
+}
+
+// Each of these used to run for seconds to minutes inside one Go call that
+// the time limit could not interrupt, or to allocate a gigabyte.
+func TestSandboxStaysInsideItsTimeLimit(t *testing.T) {
+	cases := map[string]string{
+		"newItems over big unkeyed items": `function detect() {
+			var o = {}; for (var i = 0; i < 300; i++) o["k" + i] = i;
+			var a = []; for (var j = 0; j < 10000; j++) a.push(o);
+			return watch.newItems([], a); }`,
+		"a deeply nested answer": `function detect() {
+			var x = {}; for (var i = 0; i < 100000; i++) x = {n: x};
+			return [{data: x}]; }`,
+		"a gigabyte string": `function detect() { return [{data: {s: "x".repeat(1 << 30)}}]; }`,
+		"a padded gigabyte": `function detect() { return [{data: {s: "".padEnd(1 << 30, "x")}}]; }`,
+	}
+	for name, src := range cases {
+		start := time.Now()
+		_, err := Detect(context.Background(), src, nil, json.RawMessage(`{}`), Limits{})
+		if !errors.Is(err, ErrDetect) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("%s took %s", name, d)
+		}
+	}
+}
+
 func TestSandboxBoundsAndShape(t *testing.T) {
 	cases := map[string]string{
-		"too many events": `function detect() { var a=[]; for (var i=0;i<30;i++) a.push({data:{i:i}}); return a; }`,
 		"event too large": `function detect() { return [{data: {s: "x".repeat(10000)}}]; }`,
 		"not an array":    `function detect() { return {data: 1}; }`,
 		"unknown field":   `function detect() { return [{type: "browser.evil.x", data: {}}]; }`,
@@ -501,8 +534,11 @@ func TestTieBreakHook(t *testing.T) {
 	if _, err := s.Add([]byte(strings.Replace(testRecipe, "fake-inbox", "fake-inbox-2", 1))); err != nil {
 		t.Fatal(err)
 	}
-	e.Reload()
 	recipes, _ := s.All()
+	for _, r := range recipes { // only approved watchers compete for a tab
+		_ = s.Approve(r.Name, r.Digest())
+	}
+	e.Reload()
 	tab := extension.Tab{Profile: "p", TabID: 1, URL: "http://127.0.0.1:8080/inbox"}
 	got, status, detail := e.choose(context.Background(), tab, recipes)
 	if got == nil || got.Name != "fake-inbox" || status != StatusAmbiguous || !strings.Contains(detail, "fake-inbox-2") {
@@ -535,4 +571,60 @@ func TestReloadKeepsTheScheduleUnlessSomethingChanged(t *testing.T) {
 	_ = s.Revoke(r.Name)
 	e.Reload()
 	passUntil(t, e, func() bool { st := e.Status(); return st[0].Status == StatusRefused })
+}
+
+// An unapproved recipe that matches a page as well as an approved one, or
+// better, neither takes the tab nor gets the page read to break the tie.
+func TestAnUnapprovedRecipeNeitherTakesATabNorReadsThePage(t *testing.T) {
+	e, ft, s, _ := newEngine(t)
+	r, _ := s.Get("fake-inbox")
+	_ = s.Approve(r.Name, r.Digest())
+	shadow := strings.Replace(testRecipe, "fake-inbox", "aaa-shadow", 1)
+	if _, err := s.Add([]byte(shadow)); err != nil {
+		t.Fatal(err)
+	}
+	e.Reload()
+	passUntil(t, e, func() bool { st := e.Status(); return len(st) == 1 && st[0].Readings >= 1 })
+	if st := e.Status(); st[0].Watcher != "fake-inbox" || st[0].Status != StatusWatching {
+		t.Fatalf("the approved watcher lost the tab: %+v", st[0])
+	}
+
+	// With nothing approved, the status names what to approve, and the page
+	// is never touched.
+	_ = s.Revoke(r.Name)
+	e.Reload()
+	n := ft.count()
+	passUntil(t, e, func() bool { st := e.Status(); return st[0].Status == StatusRefused })
+	time.Sleep(50 * time.Millisecond)
+	if ft.count() != n {
+		t.Fatalf("the page was read %d time(s) with nothing approved", ft.count()-n)
+	}
+}
+
+// A page that keeps changing its URL is not read on every tick.
+func TestAChangingURLDoesNotBypassTheInterval(t *testing.T) {
+	e, ft, s, _ := newEngine(t)
+	r, _ := s.Get("fake-inbox")
+	_ = s.Approve(r.Name, r.Digest())
+	e.Reload()
+	e.Floor = time.Hour
+	passUntil(t, e, func() bool { st := e.Status(); return len(st) == 1 && st[0].Readings == 1 })
+	n := ft.count()
+	for i := 0; i < 20; i++ {
+		ft.set(func(f *fakeTabs) { f.tabs[0].URL = fmt.Sprintf("http://127.0.0.1:8080/inbox/%d", i) })
+		e.pass(context.Background())
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := ft.count() - n; got > 0 {
+		t.Fatalf("%d reads within MinInterval of the last", got)
+	}
+}
+
+func TestAWildcardHostStaysInsideOneSite(t *testing.T) {
+	for host, ok := range map[string]bool{"*.google.com": true, "mail.google.com": true, "*.com": false, "*.co.uk": false, "*.github.io": false} {
+		_, err := Parse([]byte(strings.Replace(testRecipe, "hosts: [127.0.0.1]", "hosts: ['"+host+"']", 1)))
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", host, err)
+		}
+	}
 }

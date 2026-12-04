@@ -112,3 +112,12 @@ func TestAppendFillsEnvelopeAndWakes(t *testing.T) {
 		t.Fatal("subscriber not woken")
 	}
 }
+
+func TestAnEventSeenAgainIsNotAppendedTwice(t *testing.T) {
+	l := NewLog(16)
+	a := l.Append(Event{ID: "same", Type: "t"})
+	b := l.Append(Event{ID: "same", Type: "t"})
+	if a.Seq != b.Seq {
+		t.Fatalf("appended twice: %d and %d", a.Seq, b.Seq)
+	}
+}

@@ -96,6 +96,16 @@ func (l *Log) Append(e Event) Entry {
 	if e.DataContentType == "" && e.Data != nil {
 		e.DataContentType = "application/json"
 	}
+	// An event with a deterministic ID (a watcher's key) that is still in
+	// the log is the same event seen again: a message that went and came
+	// back. It is not appended twice.
+	for i := len(l.entries) - 1; i >= 0; i-- {
+		if l.entries[i].Event.ID == e.ID {
+			found := l.entries[i]
+			l.mu.Unlock()
+			return found
+		}
+	}
 	entry := Entry{Seq: l.next, Event: e}
 	l.next++
 	l.entries = append(l.entries, entry)

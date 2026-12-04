@@ -12,8 +12,6 @@ match:
   landmarks: ['div[role="main"]']
 interval: 30s
 extract:
-  fields:
-    account: {selector: 'a[aria-label*="Google Account"]', attr: aria-label, max: 200}
   items:
     selector: 'div[role="main"] tr.zA'
     limit: 50
