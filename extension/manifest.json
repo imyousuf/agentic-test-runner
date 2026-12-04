@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "ATR Browser Abilities",
+  "short_name": "ATR",
+  "version": "0.1.0",
+  "description": "Lets your local ATR daemon see your open tabs and watch the tabs or sites you share. Watch tier only: it never drives a page. Apache-2.0.",
+  "homepage_url": "https://github.com/imyousuf/agentic-test-runner/tree/main/extension",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuKkUqn4L4K0Kb6sB5Me0Kv2/ya3ZMdmQWmWZ1FS5plYRheO69etBuDOlrjE7I6qSeMazUPRGf4+J9Cwac3LTLn5zyMHu4pMEXbvF2tPSq+LBaBPGqevPczsRq2ul/zUDQYWacYlxnr9gc5g6YgD2VqdYH/CWMvA8F82pYi3d5gExIqXXUxgGUezTUNQOWH7d7PemX1zh7ZJAyByEBjB99B0IqEi2sAWM6KUHzSjl0lgvcXzM7SbS0usByA4lKV3Ogr4SLAs60TmVvaDpq7/hOxafnSoByModSy1cbteZxl3Kz4jk4qAWFAPI0wi/94bGdx3Q1SkcFsI9aOw9fgdZ/QIDAQAB",
+  "minimum_chrome_version": "116",
+  "incognito": "not_allowed",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "storage",
+    "alarms"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "ATR",
+    "default_popup": "popup.html"
+  }
+}

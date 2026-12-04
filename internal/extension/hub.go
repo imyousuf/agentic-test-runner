@@ -1,0 +1,438 @@
+package extension
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// DefaultExtensionID is the ID of the extension in extension/, fixed by the
+// public key in its manifest, so an unpacked copy has the same ID on every
+// machine and in Chrome, Edge and Brave.
+const DefaultExtensionID = "ggahenbglefbfldmeooekandpabkkaln"
+
+// ExtensionIDsEnv adds extension IDs allowed to connect (comma-separated),
+// for a store-published build or a fork.
+const ExtensionIDsEnv = "ATR_EXTENSION_IDS"
+
+// WSPath is the extension's endpoint on the browser daemon.
+const WSPath = "/api/v1/extension/ws"
+
+const (
+	// MaxMessageBytes bounds every message the extension sends.
+	MaxMessageBytes = 1 << 20
+	// MaxTabs bounds a tab list.
+	MaxTabs = 500
+	// authTimeout is how long a new connection has to authenticate.
+	authTimeout = 10 * time.Second
+	// readIdle is how long a connection may stay silent. The extension
+	// sends a ping every 20 seconds, which also keeps its MV3 service
+	// worker alive.
+	readIdle  = 75 * time.Second
+	writeWait = 10 * time.Second
+
+	CloseAuth     = 4001 // bad token, or revoked
+	CloseReplaced = 4002 // another connection for the same profile
+	ClosePair     = 4003 // pairing refused
+)
+
+var extensionID = regexp.MustCompile(`^[a-p]{32}$`)
+
+// AllowedOrigins returns the extension origins that may connect.
+func AllowedOrigins() []string {
+	ids := []string{DefaultExtensionID}
+	for _, id := range strings.Split(os.Getenv(ExtensionIDsEnv), ",") {
+		id = strings.TrimSpace(id)
+		if extensionID.MatchString(id) {
+			ids = append(ids, id)
+		}
+	}
+	origins := make([]string, 0, len(ids))
+	for _, id := range ids {
+		origins = append(origins, "chrome-extension://"+id)
+	}
+	return origins
+}
+
+// Tab is a tab the extension reports.
+type Tab struct {
+	Profile   string `json:"profile"`
+	TabID     int    `json:"tab_id"`
+	WindowID  int    `json:"window_id"`
+	URL       string `json:"url"`
+	Title     string `json:"title"`
+	Active    bool   `json:"active"`
+	Shared    bool   `json:"shared"`
+	Status    string `json:"status,omitempty"`
+	Discarded bool   `json:"discarded,omitempty"`
+}
+
+// ProfileStatus is a paired profile and whether it is connected.
+type ProfileStatus struct {
+	Profile
+	Connected bool `json:"connected"`
+	Tabs      int  `json:"tabs"`
+}
+
+// Hub holds the connected extensions.
+type Hub struct {
+	Store   *Store
+	Pairing *Pairing
+	// Origins are the allowed extension origins; nil means AllowedOrigins().
+	Origins []string
+	// OnTabs is called (from a connection's reader goroutine) after a tab
+	// list changes or a connection comes or goes.
+	OnTabs func()
+
+	upgrader websocket.Upgrader
+	mu       sync.Mutex
+	conns    map[string]*conn
+	nextID   atomic.Int64
+}
+
+// NewHub returns a hub.
+func NewHub(store *Store, pairing *Pairing) *Hub {
+	h := &Hub{Store: store, Pairing: pairing, conns: map[string]*conn{}}
+	// ServeWS checks the Origin exactly before upgrading.
+	h.upgrader.CheckOrigin = func(*http.Request) bool { return true }
+	return h
+}
+
+// OriginAllowed reports whether origin is exactly an allowed extension
+// origin. It is the guard's one exception, and only for WSPath.
+func (h *Hub) OriginAllowed(origin string) bool {
+	origins := h.Origins
+	if origins == nil {
+		origins = AllowedOrigins()
+	}
+	for _, o := range origins {
+		if origin == o {
+			return true
+		}
+	}
+	return false
+}
+
+type conn struct {
+	hub     *Hub
+	ws      *websocket.Conn
+	profile string
+	writeMu sync.Mutex
+	mu      sync.Mutex
+	tabs    []Tab
+	pending map[string]chan result
+	closed  chan struct{}
+	once    sync.Once
+}
+
+type result struct {
+	snapshot json.RawMessage
+	err      error
+}
+
+// wire is every message on the socket, in either direction.
+type wire struct {
+	Type     string          `json:"type"`
+	Token    string          `json:"token,omitempty"`
+	Code     string          `json:"code,omitempty"`
+	Label    string          `json:"label,omitempty"`
+	Version  string          `json:"version,omitempty"`
+	Profile  string          `json:"profile,omitempty"`
+	Tabs     []Tab           `json:"tabs,omitempty"`
+	ID       string          `json:"id,omitempty"`
+	TabID    int             `json:"tab_id,omitempty"`
+	Spec     json.RawMessage `json:"spec,omitempty"`
+	OK       bool            `json:"ok,omitempty"`
+	Snapshot json.RawMessage `json:"snapshot,omitempty"`
+	Error    string          `json:"error,omitempty"`
+}
+
+// ServeWS upgrades and serves one extension connection.
+func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
+	origin := r.Header.Get("Origin")
+	if !h.OriginAllowed(origin) {
+		http.Error(w, "refused: not the ATR extension", http.StatusForbidden)
+		return
+	}
+	ws, err := h.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	ws.SetReadLimit(MaxMessageBytes)
+	_ = ws.SetReadDeadline(time.Now().Add(authTimeout))
+
+	var first wire
+	if err := ws.ReadJSON(&first); err != nil {
+		closeWith(ws, CloseAuth, "authenticate first")
+		return
+	}
+	var profile Profile
+	switch first.Type {
+	case "hello":
+		profile, err = h.Store.Verify(first.Token, origin)
+		if err != nil {
+			closeWith(ws, CloseAuth, "token refused: pair again")
+			return
+		}
+		c := h.attach(ws, profile.Name)
+		if c.send(wire{Type: "welcome", Profile: profile.Name}) != nil {
+			c.close()
+			return
+		}
+		c.read()
+	case "pair":
+		if err := h.Pairing.Redeem(first.Code); err != nil {
+			closeWith(ws, ClosePair, err.Error())
+			return
+		}
+		label := first.Label
+		if label == "" {
+			label = "default"
+		}
+		profile, token, err := h.Store.Add(label, origin)
+		if err != nil {
+			closeWith(ws, ClosePair, "could not store the pairing")
+			return
+		}
+		c := h.attach(ws, profile.Name)
+		if c.send(wire{Type: "paired", Profile: profile.Name, Token: token}) != nil {
+			c.close()
+			return
+		}
+		c.read()
+	default:
+		closeWith(ws, CloseAuth, "authenticate first")
+	}
+}
+
+func closeWith(ws *websocket.Conn, code int, reason string) {
+	if len(reason) > 120 {
+		reason = reason[:120]
+	}
+	_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second))
+	_ = ws.Close()
+}
+
+func (h *Hub) attach(ws *websocket.Conn, profile string) *conn {
+	c := &conn{hub: h, ws: ws, profile: profile, pending: map[string]chan result{}, closed: make(chan struct{})}
+	h.mu.Lock()
+	old := h.conns[profile]
+	h.conns[profile] = c
+	h.mu.Unlock()
+	if old != nil {
+		old.closeCode(CloseReplaced, "replaced by a newer connection")
+	}
+	return c
+}
+
+func (c *conn) send(m wire) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_ = c.ws.SetWriteDeadline(time.Now().Add(writeWait))
+	return c.ws.WriteJSON(m)
+}
+
+func (c *conn) closeCode(code int, reason string) {
+	c.writeMu.Lock()
+	_ = c.ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second))
+	c.writeMu.Unlock()
+	c.close()
+}
+
+func (c *conn) close() {
+	c.once.Do(func() {
+		close(c.closed)
+		_ = c.ws.Close()
+		c.hub.mu.Lock()
+		if c.hub.conns[c.profile] == c {
+			delete(c.hub.conns, c.profile)
+		}
+		c.hub.mu.Unlock()
+		c.mu.Lock()
+		for id, ch := range c.pending {
+			ch <- result{err: errors.New("the extension disconnected")}
+			delete(c.pending, id)
+		}
+		c.mu.Unlock()
+		c.hub.changed()
+	})
+}
+
+func (h *Hub) changed() {
+	if h.OnTabs != nil {
+		h.OnTabs()
+	}
+}
+
+func (c *conn) read() {
+	defer c.close()
+	for {
+		_ = c.ws.SetReadDeadline(time.Now().Add(readIdle))
+		var m wire
+		if err := c.ws.ReadJSON(&m); err != nil {
+			return
+		}
+		switch m.Type {
+		case "ping":
+			if c.send(wire{Type: "pong"}) != nil {
+				return
+			}
+		case "tabs":
+			tabs := m.Tabs
+			if len(tabs) > MaxTabs {
+				tabs = tabs[:MaxTabs]
+			}
+			for i := range tabs {
+				tabs[i].Profile = c.profile
+				tabs[i].URL = clip(tabs[i].URL, 2048)
+				tabs[i].Title = clip(tabs[i].Title, 512)
+			}
+			c.mu.Lock()
+			c.tabs = tabs
+			c.mu.Unlock()
+			c.hub.changed()
+		case "result":
+			c.mu.Lock()
+			ch, ok := c.pending[m.ID]
+			delete(c.pending, m.ID)
+			c.mu.Unlock()
+			if ok {
+				if m.OK {
+					ch <- result{snapshot: m.Snapshot}
+				} else {
+					ch <- result{err: fmt.Errorf("extension: %s", clip(m.Error, 300))}
+				}
+			}
+		default:
+			// Unknown messages are ignored, so a newer extension can talk
+			// to an older daemon.
+		}
+	}
+}
+
+func clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+// Tabs returns every connected profile's tabs, by profile then tab ID.
+func (h *Hub) Tabs() []Tab {
+	h.mu.Lock()
+	conns := make([]*conn, 0, len(h.conns))
+	for _, c := range h.conns {
+		conns = append(conns, c)
+	}
+	h.mu.Unlock()
+	var out []Tab
+	for _, c := range conns {
+		c.mu.Lock()
+		out = append(out, c.tabs...)
+		c.mu.Unlock()
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Profile != out[j].Profile {
+			return out[i].Profile < out[j].Profile
+		}
+		return out[i].TabID < out[j].TabID
+	})
+	return out
+}
+
+// ErrNotConnected means the profile has no live connection.
+var ErrNotConnected = errors.New("that browser profile is not connected")
+
+// Extract asks the extension to run an extract spec in a tab. The extension
+// refuses a tab the person has not shared.
+func (h *Hub) Extract(ctx context.Context, profile string, tabID int, spec json.RawMessage) (json.RawMessage, error) {
+	h.mu.Lock()
+	c := h.conns[profile]
+	h.mu.Unlock()
+	if c == nil {
+		return nil, ErrNotConnected
+	}
+	id := fmt.Sprintf("x%d", h.nextID.Add(1))
+	ch := make(chan result, 1)
+	c.mu.Lock()
+	c.pending[id] = ch
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+	}()
+	if err := c.send(wire{Type: "extract", ID: id, TabID: tabID, Spec: spec}); err != nil {
+		return nil, fmt.Errorf("sending to the extension: %w", err)
+	}
+	select {
+	case r := <-ch:
+		return r.snapshot, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.closed:
+		return nil, ErrNotConnected
+	}
+}
+
+// Profiles lists paired profiles with their connection state.
+func (h *Hub) Profiles() ([]ProfileStatus, error) {
+	ps, err := h.Store.List()
+	if err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]ProfileStatus, 0, len(ps))
+	for _, p := range ps {
+		st := ProfileStatus{Profile: p}
+		if c := h.conns[p.Name]; c != nil {
+			st.Connected = true
+			c.mu.Lock()
+			st.Tabs = len(c.tabs)
+			c.mu.Unlock()
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+// Revoke removes a profile's token and drops its connection at once.
+func (h *Hub) Revoke(name string) (bool, error) {
+	removed, err := h.Store.Revoke(name)
+	if err != nil {
+		return false, err
+	}
+	h.mu.Lock()
+	c := h.conns[name]
+	h.mu.Unlock()
+	if c != nil {
+		c.closeCode(CloseAuth, "revoked")
+		removed = true
+	}
+	return removed, nil
+}
+
+// Close drops every connection.
+func (h *Hub) Close() {
+	h.mu.Lock()
+	conns := make([]*conn, 0, len(h.conns))
+	for _, c := range h.conns {
+		conns = append(conns, c)
+	}
+	h.mu.Unlock()
+	for _, c := range conns {
+		c.close()
+	}
+}
