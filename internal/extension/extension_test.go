@@ -369,3 +369,48 @@ func TestNewerConnectionReplacesOlder(t *testing.T) {
 		t.Fatalf("old connection: %v", err)
 	}
 }
+
+func TestPopupRequestsAnswerForTheConnectionsOwnProfile(t *testing.T) {
+	r := newRig(t)
+	var asked []string
+	var mu sync.Mutex
+	r.hub.OnRequest = func(profile, kind, url string) (any, error) {
+		mu.Lock()
+		asked = append(asked, profile+"|"+kind+"|"+url)
+		mu.Unlock()
+		if kind == "disconnect" {
+			return r.hub.Revoke(profile)
+		}
+		return map[string]string{"kind": kind}, nil
+	}
+	c, profile, _ := r.pair(t)
+	defer c.Close()
+
+	_ = c.WriteJSON(wire{Type: "request", ID: "r1", Kind: "match", URL: "https://mail.google.com/mail/", Profile: "someone-else"})
+	m, err := readMsg(t, c)
+	if err != nil || m.Type != "reply" || m.ID != "r1" || !m.OK || string(m.Data) != `{"kind":"match"}` {
+		t.Fatalf("%+v %v", m, err)
+	}
+	_ = c.WriteJSON(wire{Type: "request", ID: "r2", Kind: "eval"})
+	if m, _ := readMsg(t, c); m.OK || !strings.Contains(m.Error, "unknown request") {
+		t.Fatalf("unknown request answered: %+v", m)
+	}
+	_ = c.WriteJSON(wire{Type: "request", ID: "r3", Kind: "disconnect"})
+	for {
+		_, err := readMsg(t, c)
+		if err != nil {
+			if closeCode(err) != CloseAuth {
+				t.Fatalf("disconnect did not revoke: %v", err)
+			}
+			break
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 2 || asked[0] != profile+"|match|https://mail.google.com/mail/" || asked[1] != profile+"|disconnect|" {
+		t.Fatalf("%v", asked)
+	}
+	if ps, _ := r.hub.Store.List(); len(ps) != 0 {
+		t.Fatal("disconnect left the token")
+	}
+}

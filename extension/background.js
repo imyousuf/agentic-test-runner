@@ -22,6 +22,9 @@ let pingTimer = null;
 let retryTimer = null;
 let retryMs = 1000;
 let tabsTimer = null;
+let nextRequest = 1;
+const pending = new Map(); // request ID -> resolve
+let disconnecting = false;
 
 async function settings() {
   return chrome.storage.local.get({
@@ -29,7 +32,6 @@ async function settings() {
     token: "",
     profile: "",
     sharedSites: [],
-    shareTabList: true,
   });
 }
 
@@ -98,10 +100,18 @@ async function connect(pair) {
     clearInterval(pingTimer);
     if (ws !== sock) return;
     ws = null;
+    for (const resolve of pending.values()) resolve({ ok: false, error: "disconnected" });
+    pending.clear();
     if (ev.code === 4001) {
-      // Revoked, or a token the daemon does not know: forget it.
+      // Revoked, or a token the daemon does not know: forget it. After
+      // "Disconnect" in the popup that is what was asked for.
       await chrome.storage.local.set({ token: "", profile: "" });
-      setStatus("revoked", ev.reason || "the daemon refused this browser's token; pair again");
+      if (disconnecting) {
+        disconnecting = false;
+        setStatus("unpaired");
+      } else {
+        setStatus("revoked", ev.reason || "the daemon refused this browser's token; pair again");
+      }
       return;
     }
     if (ev.code === 4003) {
@@ -135,9 +145,56 @@ async function handle(m, port) {
     case "extract":
       send(await extract(m));
       break;
+    case "reply": {
+      const resolve = pending.get(m.id);
+      pending.delete(m.id);
+      if (resolve) resolve({ ok: !!m.ok, data: m.data, error: m.error });
+      break;
+    }
     case "pong":
       break;
   }
+}
+
+// request asks the daemon a question for the popup ("match",
+// "watch-status", "disconnect"), about this profile only.
+function request(kind, url) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve({ ok: false, error: "not connected" });
+  const id = "r" + nextRequest++;
+  return new Promise((resolve) => {
+    pending.set(id, resolve);
+    send({ type: "request", id, kind, url });
+    setTimeout(() => {
+      if (pending.delete(id)) resolve({ ok: false, error: "no answer" });
+    }, 3000);
+  });
+}
+
+// The badge marks shared tabs: a dot on the toolbar icon, "Shared with ATR"
+// on hover. Nothing is drawn in the page.
+async function updateBadges() {
+  const s = await settings();
+  const st = await sharedTabs();
+  const tabs = await chrome.tabs.query({});
+  for (const t of tabs) {
+    const on = !!s.token && isShared(t, s, st);
+    chrome.action.setBadgeText({ tabId: t.id, text: on ? "●" : "" }).catch(() => {});
+    chrome.action.setTitle({ tabId: t.id, title: on ? "Shared with ATR" : "ATR" }).catch(() => {});
+    if (on) chrome.action.setBadgeBackgroundColor({ tabId: t.id, color: "#0f7b7b" }).catch(() => {});
+  }
+}
+
+// The profile is named after the browser (chrome, edge, brave, ...); the
+// daemon makes it unique.
+function browserName() {
+  const brands = (navigator.userAgentData && navigator.userAgentData.brands) || [];
+  const known = brands.map((b) => b.brand).find((b) => /edge|brave|opera|vivaldi|chrom/i.test(b) && !/not.a.brand/i.test(b));
+  const b = (known || "chrome").toLowerCase();
+  if (b.includes("edge")) return "edge";
+  if (b.includes("brave")) return "brave";
+  if (b.includes("opera")) return "opera";
+  if (b.includes("vivaldi")) return "vivaldi";
+  return b.includes("chromium") ? "chromium" : "chrome";
 }
 
 async function extract(m) {
@@ -225,7 +282,6 @@ async function collectTabs() {
   for (const t of all) {
     if (t.incognito) continue;
     const shared = isShared(t, s, st);
-    if (!s.shareTabList && !shared) continue;
     out.push({
       tab_id: t.id, window_id: t.windowId, url: t.url || "", title: t.title || "",
       active: !!t.active, shared, status: t.status || "", discarded: !!t.discarded,
@@ -238,6 +294,7 @@ async function collectTabs() {
 function sendTabs() {
   clearTimeout(tabsTimer);
   tabsTimer = setTimeout(async () => {
+    updateBadges();
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     send({ type: "tabs", tabs: await collectTabs() });
   }, 300);
@@ -265,14 +322,26 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     switch (msg.cmd) {
       case "status":
         return { status, settings: await settings(), shared: await sharedTabs() };
-      case "pair":
-        await chrome.storage.local.set({ port: Number(msg.port) || DEFAULT_PORT });
-        await connect({ code: msg.code, label: msg.label, port: msg.port });
+      case "pair": {
+        const code = String(msg.code || "").replace(/[\s-]/g, "").toUpperCase();
+        if (!/^[A-Z0-9]{8}$/.test(code)) return { error: "Enter the 8-character code, like ABCD-EFGH." };
+        const port = Number(msg.port) || DEFAULT_PORT;
+        await chrome.storage.local.set({ port });
+        await connect({ code, label: browserName(), port });
         return { ok: true };
-      case "unpair":
-        await chrome.storage.local.set({ token: "", profile: "" });
-        if (ws) ws.close();
-        setStatus("unpaired");
+      }
+      case "request":
+        return request(msg.kind, msg.url);
+      case "disconnect":
+        // Revoke this profile on the daemon; the 4001 close that follows
+        // clears the token. Offline, just forget it here.
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          disconnecting = true;
+          await request("disconnect");
+        } else {
+          await chrome.storage.local.set({ token: "", profile: "" });
+          setStatus("unpaired");
+        }
         return { ok: true };
       case "share-tab": {
         const st = await sharedTabs();
@@ -287,9 +356,6 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         await chrome.storage.local.set({ sharedSites: sites });
         return { ok: true };
       }
-      case "share-tab-list":
-        await chrome.storage.local.set({ shareTabList: !!msg.on });
-        return { ok: true };
       case "reconnect":
         await connect();
         return { ok: true };

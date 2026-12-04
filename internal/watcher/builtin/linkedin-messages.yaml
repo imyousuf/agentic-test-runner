@@ -3,7 +3,7 @@
 # are LinkedIn's and unverified; drift is reported through the landmark.
 name: linkedin-messages
 version: 1
-description: New message in LinkedIn messaging
+description: new message (LinkedIn)
 event: browser.linkedin.new_message
 match:
   hosts: [www.linkedin.com]

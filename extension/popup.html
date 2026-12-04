@@ -2,40 +2,54 @@
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
 <title>ATR</title>
-<!-- Deliberately plain: the owner has not approved a design yet (mockup needed). -->
-<style>
-  body { font: 13px system-ui, sans-serif; margin: 12px; width: 300px; }
-  h1 { font-size: 14px; margin: 0 0 8px; }
-  label { display: block; margin: 6px 0; }
-  input[type=text], input[type=number] { width: 100%; box-sizing: border-box; padding: 4px; }
-  button { margin-top: 6px; }
-  .muted { color: #666; }
-  .hidden { display: none; }
-  ul { padding-left: 16px; margin: 4px 0; }
-</style>
+<link rel="stylesheet" href="popup.css">
 </head>
 <body>
-<h1>ATR Browser Abilities</h1>
-<p id="status" class="muted">…</p>
+<header>
+  <div class="brand">ATR <span id="profile" class="profile"></span></div>
+  <div class="conn"><span id="dot" class="dot"></span><span id="connText">…</span></div>
+</header>
 
-<section id="pair" class="hidden">
-  <p class="muted">Run <code>atr extension pair</code> and enter the code it prints.</p>
-  <label>Pairing code <input id="code" type="text" autocomplete="off" maxlength="9"></label>
-  <label>Name for this browser <input id="label" type="text" value="chrome"></label>
-  <label>Daemon port <input id="port" type="number" value="9333"></label>
-  <button id="pairBtn">Pair</button>
-</section>
+<main>
+  <section id="pair" class="hidden">
+    <label for="code" class="field-label">Pairing code from <code>atr extension pair</code></label>
+    <input id="code" type="text" autocomplete="off" spellcheck="false" placeholder="ABCD-EFGH">
+    <button id="pairBtn" class="primary">Pair</button>
+    <p id="pairError" class="error"></p>
+  </section>
 
-<section id="paired" class="hidden">
-  <p id="tabLine" class="muted"></p>
-  <label><input id="shareTab" type="checkbox"> Watch this tab</label>
-  <label><input id="shareSite" type="checkbox"> Watch every tab on <span id="origin"></span></label>
-  <p class="muted">Watched sites:</p>
-  <ul id="sites"></ul>
-  <label><input id="shareList" type="checkbox"> Share the list of open tabs (URL and title)</label>
-  <button id="unpairBtn">Unpair</button>
-</section>
+  <section id="paired" class="hidden">
+    <div class="card">
+      <div class="eyebrow">Current tab</div>
+      <div id="site" class="site"></div>
+      <label class="switch">
+        <input id="shareTab" type="checkbox" role="switch">
+        <span class="track" aria-hidden="true"></span>
+        <span>Share this tab</span>
+      </label>
+      <label class="switch small">
+        <input id="shareSite" type="checkbox" role="switch">
+        <span class="track" aria-hidden="true"></span>
+        <span>Share all tabs on <span id="siteName"></span></span>
+      </label>
+      <div id="recipe" class="recipe hidden">
+        <div>Watching for: <span id="recipeName"></span></div>
+        <div id="recipeState" class="muted"></div>
+      </div>
+    </div>
+
+    <div class="eyebrow">Watched sites</div>
+    <ul id="sites" class="sites"></ul>
+    <button id="showAll" class="link hidden">Show all</button>
+  </section>
+</main>
+
+<footer id="footer" class="hidden">
+  <button id="disconnect" class="link">Disconnect</button>
+  <a id="help" target="_blank" rel="noopener">How it works</a>
+</footer>
 
 <script src="popup.js"></script>
 </body>

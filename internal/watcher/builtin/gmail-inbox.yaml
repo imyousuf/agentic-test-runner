@@ -4,7 +4,7 @@
 # the watcher reports drift instead of going quiet.
 name: gmail-inbox
 version: 1
-description: New mail in the Gmail inbox list
+description: new mail (Gmail)
 event: browser.gmail.new_mail
 match:
   hosts: [mail.google.com]

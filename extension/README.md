@@ -10,6 +10,14 @@ ATR browser daemon. It is the *watch tier* of ATR's browser abilities:
   page an approved watcher asks for (a declarative extract spec), so the
   daemon can raise events such as "new mail in Gmail".
 
+<p>
+  <img src="../docs/images/extension-popup-light.png" width="320" alt="The ATR popup, light: connected; the current tab (mail.google.com) shared; Watching for: new mail (Gmail), not approved, with the atr watch approve hint; two watched sites with their last check">
+  <img src="../docs/images/extension-popup-dark.png" width="320" alt="The same popup in the dark scheme">
+</p>
+
+(The Gmail tab in the screenshot is a local look-alike page; no Google
+account was involved.)
+
 It never clicks, types, navigates or runs code it was sent, and it does not
 use `chrome.debugger` (no "being debugged" bar). Driving real tabs is a later,
 separate milestone. Licence: Apache-2.0, like the rest of ATR (see
@@ -24,7 +32,7 @@ The whole design, including the daemon side, is in
 |---|---|
 | `manifest.json` | MV3 manifest. Its `key` fixes the extension ID to `ggahenbglefbfldmeooekandpabkkaln`, so an unpacked copy has the same ID everywhere, and the daemon can check it exactly. |
 | `background.js` | The service worker: the WebSocket to the daemon, the tab list, and `runExtract`, the only code that touches a page. |
-| `popup.html`, `popup.js` | Pairing, and sharing a tab or a site. Deliberately plain. |
+| `popup.html`, `popup.js`, `popup.css` | Pairing, sharing the current tab or its site, the watched sites, and disconnecting. |
 
 Nothing is minified, bundled or vendored; there is no build step.
 
@@ -32,7 +40,7 @@ Nothing is minified, bundled or vendored; there is no build step.
 
 | Permission | Why |
 |---|---|
-| `tabs` | To list open tabs with their URL and title. You can turn the list off in the popup; shared tabs are still reported. |
+| `tabs` | To list open tabs with their URL and title, and to mark shared tabs with a badge. |
 | `scripting` | To run `runExtract` in a tab you shared, in an isolated world (page script cannot see or change it). |
 | `storage` | The daemon port, this browser's token, and what you shared. Per-tab shares are kept in session storage and end when the browser closes. |
 | `alarms` | A 30-second alarm restarts the connection if Chrome stopped the service worker while idle. |
@@ -60,9 +68,11 @@ atr browser start            # the daemon (default port 9333)
 atr extension pair           # prints a one-time code, e.g. ABCD-EFGH
 ```
 
-Open the extension's popup, enter the code, a name for this browser profile
-(it becomes `atr://browser/<name>` in events) and the daemon's port, and
-press **Pair**. The code is valid for five minutes, works once, and is
+Open the extension's popup, enter the code and press **Pair**. For a daemon
+on another port than 9333, `atr extension pair` prints the port with the
+code (`ABCD-EFGH:9471`); enter it as printed. The profile is named after
+the browser (`chrome`, `edge`, `brave`, ...; the daemon adds a number if the
+name is taken) and appears as `atr://browser/<name>` in events. The code is valid for five minutes, works once, and is
 discarded after five wrong guesses; codes and attempts are rate-limited.
 
 The daemon answers with a token for this profile, which the extension keeps
@@ -72,22 +82,30 @@ The daemon keeps only its SHA-256, in `~/.atr/extension-tokens.json` (mode
 
 ## Share a tab or a site
 
-In the popup, on the tab you want watched:
+Open the popup on the tab you want watched:
 
-- **Watch this tab**: this tab, while it stays on this site;
-- **Watch every tab on <site>**: every tab on that origin.
+- **Share this tab**: this tab, while it stays on this site;
+- **Share all tabs on <site>**: every tab on that origin.
 
-Chrome asks for that site's permission the first time. Nothing you have not
-shared is ever read; the daemon also only schedules watchers on tabs the
-extension reports as shared, and the extension refuses any other.
+Chrome asks for that site's permission the first time. A shared tab shows a
+dot on the ATR toolbar icon ("Shared with ATR" on hover); nothing is drawn
+in the page. Nothing you have not shared is ever read; the daemon also only
+schedules watchers on tabs the extension reports as shared, and the
+extension refuses any other.
 
-Watchers themselves must be approved on the daemon side
-(`atr watch approve`); see the docs.
+If a watcher applies to the tab, the popup says what it watches for
+("Watching for: new mail (Gmail)") and whether it is approved. The popup
+never approves code: it tells you the command, `atr watch approve <name>`,
+which shows what the watcher reads and its code before you agree.
+
+**Watched sites** lists what you shared, with the watcher and its last
+check, and a **Stop** button for each.
 
 ## Revoke it
 
 - From the terminal: `atr extension list`, then `atr extension revoke <name>`.
   The connection is closed at once, the token stops working, and the popup
   says it was revoked.
-- From the browser: **Unpair** in the popup forgets the token locally (revoke
-  it on the daemon too), or remove the extension.
+- From the browser: **Disconnect** in the popup revokes this profile on the
+  daemon and forgets the token (offline, it only forgets it), or remove the
+  extension.

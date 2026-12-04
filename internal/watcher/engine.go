@@ -512,3 +512,10 @@ func (e *Engine) RecipeFor(profile string, tabID int) string {
 	}
 	return ""
 }
+
+// Recipes returns the recipes as last loaded.
+func (e *Engine) Recipes() []*Recipe {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]*Recipe(nil), e.recipes...)
+}

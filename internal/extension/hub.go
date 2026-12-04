@@ -94,6 +94,12 @@ type Hub struct {
 	// OnTabs is called (from a connection's reader goroutine) after a tab
 	// list changes or a connection comes or goes.
 	OnTabs func()
+	// OnRequest answers the popup's questions, which the extension relays
+	// as a "request" message: "match" (which watcher applies to a URL),
+	// "watch-status" (this profile's watched tabs) and "disconnect" (revoke
+	// this profile). It runs off the reader goroutine. The profile is the
+	// connection's own, never one the message names.
+	OnRequest func(profile, kind, url string) (any, error)
 
 	upgrader websocket.Upgrader
 	mu       sync.Mutex
@@ -156,6 +162,9 @@ type wire struct {
 	OK       bool            `json:"ok,omitempty"`
 	Snapshot json.RawMessage `json:"snapshot,omitempty"`
 	Error    string          `json:"error,omitempty"`
+	Kind     string          `json:"kind,omitempty"`
+	URL      string          `json:"url,omitempty"`
+	Data     json.RawMessage `json:"data,omitempty"`
 }
 
 // ServeWS upgrades and serves one extension connection.
@@ -314,11 +323,35 @@ func (c *conn) read() {
 					ch <- result{err: fmt.Errorf("extension: %s", clip(m.Error, 300))}
 				}
 			}
+		case "request":
+			go c.answer(m)
 		default:
 			// Unknown messages are ignored, so a newer extension can talk
 			// to an older daemon.
 		}
 	}
+}
+
+// answer replies to a "request" with a "reply" carrying the same ID.
+func (c *conn) answer(m wire) {
+	reply := wire{Type: "reply", ID: m.ID}
+	var out any
+	var err error
+	switch {
+	case c.hub.OnRequest == nil:
+		err = errors.New("not supported by this daemon")
+	case m.Kind == "match" || m.Kind == "watch-status" || m.Kind == "disconnect":
+		out, err = c.hub.OnRequest(c.profile, m.Kind, clip(m.URL, 2048))
+	default:
+		err = fmt.Errorf("unknown request %q", clip(m.Kind, 40))
+	}
+	if err != nil {
+		reply.Error = clip(err.Error(), 300)
+	} else {
+		reply.OK = true
+		reply.Data, _ = json.Marshal(out)
+	}
+	_ = c.send(reply) // a disconnect has closed the socket; nothing to tell
 }
 
 func clip(s string, n int) string {

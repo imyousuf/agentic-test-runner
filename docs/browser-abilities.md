@@ -47,7 +47,7 @@ sakabato's `mcpclient` keeps only `extensions`.
 atr browser start                      # the daemon
 # Load extension/ unpacked (see extension/README.md), then:
 atr extension pair                     # one-time code for the popup
-# In the popup: enter the code, then "Watch this tab" on your Gmail tab.
+# In the popup: enter the code, then "Share this tab" on your Gmail tab.
 atr watch list                         # watchers, approved or not
 atr watch approve gmail-inbox          # shows the code and the digest; asks
 atr browser tabs                       # both browsers, with "source"
@@ -137,8 +137,8 @@ Nothing is watched without your consent, checked in two places:
 2. The daemon only schedules watchers on tabs reported as shared, and not on
    discarded tabs.
 
-The popup can also stop sharing the list of open tabs (URLs and titles) for
-tabs that are not shared.
+Every normal (non-incognito) tab's URL and title is reported so
+`atr browser tabs` can list it; content is read only from shared tabs.
 
 ## Tabs from both browsers
 
@@ -234,7 +234,8 @@ comments and formatting are not part of it.
 ```bash
 atr watch add my-watcher.yaml          # agent or owner; stays off
 atr watch show my-watcher              # the full recipe and its digest
-atr watch approve my-watcher           # shows it again and asks [y/N]
+atr watch approve my-watcher           # shows what it reads and its code; asks [y/N]
+atr watch approve my-watcher --yes     # non-interactive, for scripts
 atr watch approve my-watcher --digest sha256:…   # non-interactive; must match
 atr watch revoke my-watcher            # stop it
 atr watch remove my-watcher            # delete an added one
@@ -373,14 +374,41 @@ One limit of headless runs: Chrome's host-permission prompt has no UI to
 answer, so a test copy of the manifest pre-grants `http://127.0.0.1/*`;
 with the unmodified manifest the share is refused and nothing is read.
 
-## Mockup needed
+## The popup, the badge and the approval prompt
 
-The popup is deliberately plain HTML and waits for an owner-approved design:
+<img src="images/extension-popup-light.png" width="320" alt="The ATR popup, light scheme"> <img src="images/extension-popup-dark.png" width="320" alt="The ATR popup, dark scheme">
 
-- the popup (pairing form; per-tab and per-site sharing; the list of watched
-  sites; the tab-list toggle; status and revocation messages);
-- how a shared tab is marked in the browser (there is no badge yet);
-- the wording of the approval prompt in `atr watch approve`.
+(The design was delegated by the owner and may be iterated.)
+
+- **Header:** "ATR", the profile, and one status: Connected (green dot), Not
+  paired, Daemon not running, or Revoked.
+- **Not paired:** one field, the code from `atr extension pair` (with
+  `:port` appended when the daemon is not on 9333), and Pair.
+- **Paired:** the current tab's site, **Share this tab**, and a smaller
+  **Share all tabs on <site>**. If a recipe matches the tab's URL, "Watching
+  for: <what>" and whether it is approved; if not, the plain hint "Run
+  `atr watch approve <name>` to enable". The popup never approves code.
+- **Watched sites:** site, watcher, last check and Stop; five, then "Show
+  all".
+- **Footer:** Disconnect (revokes this profile on the daemon) and a link to
+  the extension's README.
+- System UI font (Geist if installed; nothing is fetched), ATR's live-view
+  palette with its teal accent, 320 px, light and dark from the browser.
+
+The popup gets its answers over the extension's socket with a `request`
+message (`match`, `watch-status`, `disconnect`), always for the
+connection's own profile. Opening the popup sends the current tab's URL to
+the daemon for `match`, even when the tab list is not shared.
+
+A shared tab shows a dot badge on the toolbar icon, titled "Shared with
+ATR". Nothing is ever drawn in a page.
+
+`atr watch approve <name>` prints the watcher's name, what it raises, its
+match rules, every field it reads (in words: "snippet: text of .y2 (up to
+200 characters)"), the full detect code and the digest, then asks:
+`Approve this watcher? It will read the fields above on matching tabs you
+have shared. [y/N]`. `--yes` skips the prompt for scripts; `--digest`
+skips it only if it names the current digest.
 
 ## Deferred
 

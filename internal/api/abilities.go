@@ -94,7 +94,75 @@ func newAbilities() (*abilities, error) {
 	}
 	a.engine = watcher.NewEngine(a.store, a.hub, a.log)
 	a.hub.OnTabs = a.engine.Kick
+	a.hub.OnRequest = a.answerPopup
 	return a, nil
+}
+
+// PopupRecipe is what the popup shows for a tab: the watcher that applies
+// and whether it may run. The popup never approves anything.
+type PopupRecipe struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Event       string `json:"event"`
+	State       string `json:"state"`
+	Approved    bool   `json:"approved"`
+}
+
+// PopupTab is one watched tab of the asking profile.
+type PopupTab struct {
+	TabID   int          `json:"tab_id"`
+	URL     string       `json:"url"`
+	Status  string       `json:"status"`
+	LastRun time.Time    `json:"last_run,omitempty"`
+	Recipe  *PopupRecipe `json:"recipe,omitempty"`
+}
+
+func (a *abilities) popupRecipe(r *watcher.Recipe) *PopupRecipe {
+	state := a.store.State(r)
+	return &PopupRecipe{Name: r.Name, Description: r.Description, Event: r.Event, State: string(state), Approved: state == watcher.Approved}
+}
+
+// answerPopup answers the extension popup's questions, for the connection's
+// own profile only.
+func (a *abilities) answerPopup(profile, kind, url string) (any, error) {
+	switch kind {
+	case "match":
+		// URL rules only: the popup asks before anything is read.
+		cands := watcher.Choose(a.engine.Recipes(), url)
+		if len(cands) == 0 {
+			return map[string]any{"recipe": nil}, nil
+		}
+		best := cands[0]
+		for _, r := range cands[1:] {
+			if r.Name < best.Name {
+				best = r
+			}
+		}
+		return map[string]any{"recipe": a.popupRecipe(best)}, nil
+	case "watch-status":
+		byName := map[string]*watcher.Recipe{}
+		for _, r := range a.engine.Recipes() {
+			byName[r.Name] = r
+		}
+		tabs := []PopupTab{}
+		for _, st := range a.engine.Status() {
+			if st.Profile != profile {
+				continue
+			}
+			t := PopupTab{TabID: st.TabID, URL: st.URL, Status: st.Status, LastRun: st.LastRun}
+			if r := byName[st.Watcher]; r != nil {
+				t.Recipe = a.popupRecipe(r)
+			}
+			tabs = append(tabs, t)
+		}
+		return map[string]any{"tabs": tabs}, nil
+	case "disconnect":
+		if _, err := a.hub.Revoke(profile); err != nil {
+			return nil, err
+		}
+		return map[string]any{"revoked": profile}, nil
+	}
+	return nil, fmt.Errorf("unknown request %q", kind)
 }
 
 // mcpServer is built once the browser is known, for the browser_tabs tool.

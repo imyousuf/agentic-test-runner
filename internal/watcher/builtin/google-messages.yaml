@@ -3,7 +3,7 @@
 # elements and unverified; drift is reported through the landmark.
 name: google-messages
 version: 1
-description: New text in Google Messages for web
+description: new text (Google Messages)
 event: browser.gmessages.new_text
 match:
   hosts: [messages.google.com]

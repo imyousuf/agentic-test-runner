@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -123,10 +124,16 @@ func newExtensionPairCmd() *cobra.Command {
 			var pc api.PairCode
 			b, _ := json.Marshal(res.Data)
 			_ = json.Unmarshal(b, &pc)
-			fmt.Printf("Pairing code: %s-%s\n", pc.Code[:4], pc.Code[4:])
+			code := pc.Code[:4] + "-" + pc.Code[4:]
+			if pc.Port != "" && pc.Port != "9333" {
+				// The popup has one field; a daemon on another port rides
+				// along with the code.
+				code += ":" + pc.Port
+			}
+			fmt.Printf("Pairing code: %s\n", code)
 			fmt.Printf("Valid until %s (5 minutes), once.\n\n", pc.ExpiresAt.Local().Format("15:04:05"))
-			fmt.Printf("In the ATR extension's popup, enter this code, port %s, and a name for this\n", pc.Port)
-			fmt.Println("browser profile. The extension then holds its own token; this code is spent.")
+			fmt.Println("Enter it in the ATR extension's popup. The extension then holds its own")
+			fmt.Println("token for this browser profile, and this code is spent.")
 			return nil
 		},
 	}
@@ -302,6 +309,86 @@ func printRecipe(r *watcher.Recipe, state watcher.ApprovalState) {
 	fmt.Println(strings.Repeat("-", 72))
 }
 
+// printForApproval shows what a watcher will do, in the order a person
+// needs it: where it runs, what it reads, the code that decides, and the
+// digest the approval binds.
+func printForApproval(w io.Writer, r *watcher.Recipe, state watcher.ApprovalState) {
+	kind := "added"
+	if r.Builtin {
+		kind = "built-in"
+	}
+	fmt.Fprintf(w, "Watcher:  %s (%s, %s)\n", r.Name, kind, state)
+	if r.Description != "" {
+		fmt.Fprintf(w, "Raises:   %s, %s\n", r.Event, r.Description)
+	} else {
+		fmt.Fprintf(w, "Raises:   %s\n", r.Event)
+	}
+	interval, _ := r.IntervalDuration()
+	fmt.Fprintf(w, "Every:    %s, on shared tabs only\n\n", interval)
+
+	fmt.Fprintln(w, "Matches")
+	fmt.Fprintf(w, "  hosts:          %s\n", strings.Join(r.Match.Hosts, ", "))
+	if len(r.Match.PathPrefixes) > 0 {
+		fmt.Fprintf(w, "  paths starting: %s\n", strings.Join(r.Match.PathPrefixes, ", "))
+	}
+	for _, l := range r.Match.Landmarks {
+		fmt.Fprintf(w, "  page has:       %s\n", l)
+	}
+
+	fmt.Fprintln(w, "\nReads (and nothing else)")
+	fmt.Fprintln(w, "  the tab's URL and title")
+	describe := func(name string, f watcher.Field) string {
+		target := "the item"
+		if f.Selector != "" {
+			target = f.Selector
+		}
+		switch {
+		case f.Matches != "":
+			return fmt.Sprintf("%s: whether %s matches %s", name, target, f.Matches)
+		case f.Exists:
+			return fmt.Sprintf("%s: whether %s exists", name, target)
+		case f.Attr != "":
+			return fmt.Sprintf("%s: attribute %s of %s", name, f.Attr, target)
+		}
+		max := f.Max
+		if max == 0 {
+			max = 200
+		}
+		return fmt.Sprintf("%s: text of %s (up to %d characters)", name, target, max)
+	}
+	for _, name := range sortedKeys(r.Extract.Fields) {
+		fmt.Fprintf(w, "  %s\n", describe(name, r.Extract.Fields[name]))
+	}
+	if it := r.Extract.Items; it != nil {
+		limit := it.Limit
+		if limit == 0 {
+			limit = 50
+		}
+		fmt.Fprintf(w, "  for each %s (up to %d):\n", it.Selector, limit)
+		for _, name := range sortedKeys(it.Fields) {
+			fmt.Fprintf(w, "    %s\n", describe(name, it.Fields[name]))
+		}
+	}
+
+	fmt.Fprintln(w, "\nDetect code (runs in a sandbox: no page, network or files)")
+	fmt.Fprintln(w, strings.Repeat("-", 72))
+	fmt.Fprint(w, r.Detect)
+	if !strings.HasSuffix(r.Detect, "\n") {
+		fmt.Fprintln(w)
+	}
+	fmt.Fprintln(w, strings.Repeat("-", 72))
+	fmt.Fprintf(w, "Digest: %s\n\n", r.Digest())
+}
+
+func sortedKeys(m map[string]watcher.Field) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func newWatchShowCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "show <name>",
@@ -349,14 +436,16 @@ func newWatchAddCmd() *cobra.Command {
 
 func newWatchApproveCmd() *cobra.Command {
 	var digest string
+	var yes bool
 	cmd := &cobra.Command{
 		Use:   "approve <name>",
-		Short: "Show a watcher's code and approve exactly that digest",
-		Long: `Shows the whole recipe and its digest, then asks for confirmation. The
-approval binds that digest: an edited watcher stops until approved again.
+		Short: "Show what a watcher reads and its code, and approve exactly that digest",
+		Long: `Shows the watcher's match rules, the fields it reads, its full detect code
+and its digest, then asks for confirmation. The approval binds that digest:
+an edited watcher stops until approved again.
 
---digest approves without the prompt, but only if it names the digest the
-watcher has now, so the approver must have seen it (atr watch show).`,
+--yes skips the prompt, for scripts. --digest also skips it, but only
+approves if it names the digest the watcher has now (atr watch show).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := watchStore()
@@ -367,9 +456,13 @@ watcher has now, so the approver must have seen it (atr watch show).`,
 			if err != nil {
 				return err
 			}
-			printRecipe(r, s.State(r))
-			if digest == "" {
-				fmt.Print("This watcher will read the shared tabs it matches and raise events from them.\nApprove this digest? [y/N] ")
+			printForApproval(os.Stdout, r, s.State(r))
+			switch {
+			case digest != "":
+			case yes:
+				digest = r.Digest()
+			default:
+				fmt.Print("Approve this watcher? It will read the fields above on matching tabs you have shared. [y/N] ")
 				ok, err := confirm(os.Stdin)
 				if err != nil {
 					return err
@@ -387,14 +480,15 @@ watcher has now, so the approver must have seen it (atr watch show).`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&digest, "digest", "", "Approve non-interactively; must equal the watcher's current digest")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Approve without the prompt (for scripts)")
+	cmd.Flags().StringVar(&digest, "digest", "", "Approve without the prompt, only if this is the watcher's current digest")
 	return cmd
 }
 
 func confirm(in io.Reader) (bool, error) {
 	line, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && line == "" {
-		return false, fmt.Errorf("no answer read; use --digest to approve without a prompt")
+		return false, fmt.Errorf("no answer read; use --yes to approve without a prompt")
 	}
 	a := strings.ToLower(strings.TrimSpace(line))
 	return a == "y" || a == "yes", nil
