@@ -260,10 +260,17 @@ func (r *rig) pair(t *testing.T) (*websocket.Conn, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = c.WriteJSON(wire{Type: "pair", Code: code, Label: "test"})
+	r.mu.Lock()
+	dn := r.nonces[c]
+	r.mu.Unlock()
+	en := newNonce()
+	_ = c.WriteJSON(wire{Type: "pair", Label: "test", Nonce: en, Proof: pairProof(code, "client", dn, en)})
 	m, err := readMsg(t, c)
 	if err != nil || m.Type != "paired" || m.Token == "" {
 		t.Fatalf("pair: %+v %v", m, err)
+	}
+	if m.Proof != pairProof(code, "daemon", dn, en) {
+		t.Fatalf("the daemon's pairing proof does not check out: %+v", m)
 	}
 	return c, m.Profile, m.Token
 }

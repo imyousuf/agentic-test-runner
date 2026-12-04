@@ -186,7 +186,10 @@ learns nothing it can use, and an extension never takes orders from it.
 K is the hex SHA-256 of the token, which is all the daemon keeps of it. The
 extension ignores everything until the daemon's proof checks out. Pairing has
 no token yet: it sends the one-time code instead of a hello, after the
-challenge, and gets the token back in "paired".
+challenge, proving it holds the code the same way, keyed by the code:
+
+	extension -> {"type":"pair","label":L,"nonce":Ne,"proof":HMAC(code,"atr-pair-client|"+Nd+"|"+Ne)}
+	daemon    -> {"type":"paired","profile":P,"token":T,"proof":HMAC(code,"atr-pair-daemon|"+Nd+"|"+Ne)}
 */
 
 func newNonce() string {
@@ -249,7 +252,13 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		}
 		c.read()
 	case "pair":
-		if err := h.Pairing.Redeem(first.Code); err != nil {
+		// The extension proves it holds the code rather than sending it.
+		if len(first.Nonce) < 32 || first.Proof == "" {
+			closeWith(ws, ClosePair, "pairing needs a proof of the code; update the extension")
+			return
+		}
+		code, err := h.Pairing.RedeemProof(dn, first.Nonce, first.Proof)
+		if err != nil {
 			closeWith(ws, ClosePair, err.Error())
 			return
 		}
@@ -266,7 +275,9 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		if c == nil {
 			return
 		}
-		if c.send(wire{Type: "paired", Profile: profile.Name, Token: token}) != nil {
+		// The daemon proves it issued the code before the extension takes
+		// the token as its own.
+		if c.send(wire{Type: "paired", Profile: profile.Name, Token: token, Proof: pairProof(code, "daemon", dn, first.Nonce)}) != nil {
 			c.close()
 			return
 		}

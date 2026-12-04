@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -61,8 +62,35 @@ func TestTheTokenGoesOnlyToADaemonThatProvesIt(t *testing.T) {
 	real := &Server{abilities: &abilities{mcpToken: token}}
 	realSrv := httptest.NewServer(http.HandlerFunc(real.handleWhoAmI))
 	defer realSrv.Close()
+	real.endpoint = realSrv.URL
 	if TokenFor(realSrv.URL) != token {
 		t.Fatal("the real daemon was not trusted")
+	}
+
+	// A process on another port relays the real daemon's answer, or
+	// redirects to it: the proof names the real daemon's port, not its own.
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("redirect") != "" {
+			http.Redirect(w, r, realSrv.URL+r.URL.Path+"?"+r.URL.RawQuery, http.StatusFound)
+			return
+		}
+		resp, err := http.Get(realSrv.URL + r.URL.Path + "?" + r.URL.RawQuery)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer relay.Close()
+	if TokenFor(relay.URL) != "" {
+		t.Fatal("a relayed proof was accepted")
+	}
+
+	// It asks every time: the daemon going away is noticed at once.
+	realSrv.Close()
+	if TokenFor(realSrv.URL) != "" {
+		t.Fatal("a daemon that has gone was still trusted")
 	}
 
 	// Something else on a port: it answers, but cannot prove the token.

@@ -133,11 +133,19 @@ wire. With K the hex SHA-256 of the token (all the daemon keeps of it):
     extension -> {"type":"hello","profile":P,"nonce":Ne,"proof":HMAC(K,"atr-ext-client|"+Nd+"|"+Ne)}
     daemon    -> {"type":"welcome","profile":P,"proof":HMAC(K,"atr-ext-daemon|"+Nd+"|"+Ne)}
 
+Pairing has no token yet, so it proves the code the same way: the code never
+travels, and the extension takes the token only with the daemon's proof that it
+issued the code.
+
+    extension -> {"type":"pair","label":L,"nonce":Ne,"proof":HMAC(code,"atr-pair-client|"+Nd+"|"+Ne)}
+    daemon    -> {"type":"paired","profile":P,"token":T,"proof":HMAC(code,"atr-pair-daemon|"+Nd+"|"+Ne)}
+
 The extension acts on nothing, and sends nothing but the handshake, until the
 daemon's proof checks out, so a process that takes the port while the daemon
 is down learns nothing it can replay, gets no tab list and no page read, and a
 reading started on one connection never lands on another. A `paired` message
-counts only while the extension is pairing, and a 4001 close before the
+counts only while the extension is pairing and only with the daemon's
+proof of the code, and a 4001 close before the
 daemon has proved itself forgets nothing: the extension keeps its token,
 shows "Token not accepted" and retries. Every change to the token file is made under a lock
 that every daemon and the CLI honour, so a revoke cannot be written back, and
@@ -180,9 +188,11 @@ extension tabs) all go through `ops.Tabs`. Tabs from the person's own browser
 are listed only for a caller holding the token in `~/.atr/mcp-token` (the CLI
 and `atr mcp serve` send it); anyone else gets ATR's own browser and a `note`
 saying why the rest is missing. A client sends the token only on the routes
-that need it, and only after the daemon has proved it holds it too
-(`GET /api/v1/whoami?nonce=N` answers an HMAC over the client's nonce), so a
-process squatting on the port while the daemon is down never receives it. A `note` also says when the list is empty
+that need it, and only after the daemon has proved, on that request, that it
+holds it too: `GET /api/v1/whoami?nonce=N` answers an HMAC over the client's
+nonce and the port the daemon really listens on, redirects are not followed,
+and nothing is remembered between requests. So a process squatting on the port
+never receives it, nor can it relay a real daemon's answer from another port. A `note` also says when the list is empty
 because no extension is connected or nothing is followed. Each tab:
 
 ```json

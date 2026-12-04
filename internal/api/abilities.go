@@ -12,10 +12,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/imyousuf/agentic-test-runner/internal/events"
@@ -63,10 +63,20 @@ func ReadMCPToken() string {
 // before the client sends it.
 const WhoAmIPath = "/api/v1/whoami"
 
-func daemonProof(token, nonce string) string {
+// daemonProof is bound to the port the daemon listens on, so a process on
+// another port cannot relay a real daemon's answer as its own.
+func daemonProof(token, nonce, port string) string {
 	m := hmac.New(sha256.New, []byte(token))
-	m.Write([]byte("atr-daemon|" + nonce))
+	m.Write([]byte("atr-daemon|" + port + "|" + nonce))
 	return hex.EncodeToString(m.Sum(nil))
+}
+
+func portOf(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return ""
+	}
+	return u.Port()
 }
 
 // handleWhoAmI answers GET /api/v1/whoami?nonce=N with an HMAC over the
@@ -78,37 +88,21 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "nonce of 32 to 128 characters required")
 		return
 	}
-	writeSuccess(w, map[string]string{"proof": daemonProof(s.abilities.mcpToken, nonce)})
+	// The port it really listens on, never the request's Host, which the
+	// caller chooses.
+	writeSuccess(w, map[string]string{"proof": daemonProof(s.abilities.mcpToken, nonce, portOf(s.endpoint))})
 }
 
-// TokenFor returns the token to send to the daemon at endpoint, but only once
-// the daemon there has proved it holds the same token; otherwise "". The
-// answer is remembered for the process.
+// TokenFor returns the token to send to the daemon at endpoint, but only if
+// the daemon there proves, now, that it holds the same token; otherwise "".
+// It asks every time: what holds a port can change between two requests.
 func TokenFor(endpoint string) string {
 	token := ReadMCPToken()
-	if token == "" || endpoint == "" {
+	if token == "" || endpoint == "" || !proveDaemon(endpoint, token) {
 		return ""
 	}
-	proved.Lock()
-	defer proved.Unlock()
-	if ok, seen := proved.m[endpoint]; seen {
-		if ok {
-			return token
-		}
-		return ""
-	}
-	ok := proveDaemon(endpoint, token)
-	proved.m[endpoint] = ok
-	if ok {
-		return token
-	}
-	return ""
+	return token
 }
-
-var proved = struct {
-	sync.Mutex
-	m map[string]bool
-}{m: map[string]bool{}}
 
 func proveDaemon(endpoint, token string) bool {
 	raw := make([]byte, 32)
@@ -116,7 +110,11 @@ func proveDaemon(endpoint, token string) bool {
 		return false
 	}
 	nonce := base64.RawURLEncoding.EncodeToString(raw)
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		// A redirect would let one process vouch for another.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := client.Get(strings.TrimRight(endpoint, "/") + WhoAmIPath + "?nonce=" + nonce)
 	if err != nil {
 		return false
@@ -130,7 +128,8 @@ func proveDaemon(endpoint, token string) bool {
 	if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) != nil {
 		return false
 	}
-	return hmac.Equal([]byte(body.Data.Proof), []byte(daemonProof(token, nonce)))
+	return resp.StatusCode == http.StatusOK &&
+		hmac.Equal([]byte(body.Data.Proof), []byte(daemonProof(token, nonce, portOf(endpoint))))
 }
 
 // bearerOK reports whether r carries the daemon's token.

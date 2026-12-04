@@ -194,7 +194,11 @@ async function handle(m, port, sock) {
     if (st.daemonNonce || typeof m.nonce !== "string") return;
     st.daemonNonce = m.nonce;
     if (st.pair) {
-      sock.send(JSON.stringify({ type: "pair", code: st.pair.code, label: st.pair.label, version: VERSION }));
+      // Prove the code rather than send it: whatever answers on a mistyped
+      // port learns nothing it can use, and cannot pose as the daemon.
+      st.extNonce = nonce();
+      const proof = await hmacHex(st.pair.code, `atr-pair-client|${st.daemonNonce}|${st.extNonce}`);
+      sock.send(JSON.stringify({ type: "pair", label: st.pair.label, nonce: st.extNonce, proof, version: VERSION }));
       return;
     }
     const s = await settings();
@@ -212,7 +216,14 @@ async function handle(m, port, sock) {
       return;
     }
     st.authed = true;
-  } else if (m.type === "paired" && !st.authed && st.pair && st.daemonNonce && m.token) {
+  } else if (m.type === "paired" && !st.authed && st.pair && st.extNonce && m.token) {
+    // Only the daemon that issued the code can prove it.
+    const want = await hmacHex(st.pair.code, `atr-pair-daemon|${st.daemonNonce}|${st.extNonce}`);
+    if (m.proof !== want) {
+      setStatus("unpaired", "something other than the ATR daemon answered on this port");
+      sock.close();
+      return;
+    }
     await chrome.storage.local.set({ token: m.token, profile: m.profile, port });
     st.authed = true;
   } else if (!st.authed) {
@@ -459,15 +470,18 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case "disconnect":
         // Revoke this profile on the daemon; the 4001 close that follows
         // clears the token. Offline, just forget it here.
-        if (ws && ws.readyState === WebSocket.OPEN) {
+        // Revoking on the daemon is best effort; forgetting here is not.
+        if (ws && ws.readyState === WebSocket.OPEN && ws.atr && ws.atr.authed) {
           disconnecting = true;
-          const r = await request("disconnect");
-          if (!r || !r.ok) disconnecting = false;
-        } else {
-          await chrome.storage.local.set({ token: "", profile: "" });
-          await forgetEverything();
-          setStatus("unpaired");
+          await request("disconnect");
         }
+        disconnecting = false;
+        clearTimeout(retryTimer);
+        if (ws) { ws.onclose = null; ws.close(); ws = null; }
+        clearInterval(pingTimer);
+        await chrome.storage.local.set({ token: "", profile: "" });
+        await forgetEverything();
+        setStatus("unpaired");
         return { ok: true };
       case "share-tab":
         await mutate(async () => {
