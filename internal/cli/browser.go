@@ -67,6 +67,7 @@ to control a browser via shell commands.`,
 	browserCmd.AddCommand(newBrowserListPagesCmd())
 	browserCmd.AddCommand(newBrowserSelectPageCmd())
 	browserCmd.AddCommand(newBrowserClosePageCmd())
+	browserCmd.AddCommand(newBrowserTabsCmd())
 
 	// Wait
 	browserCmd.AddCommand(newBrowserWaitCmd())

@@ -1,0 +1,399 @@
+# Browser abilities (B1: the watch tier)
+
+ATR's browser daemon can see **your own browser**, not only the one it
+drives, through the ATR extension. It lists your tabs, and for tabs or sites
+you share it runs approved **watchers** that turn page changes into events
+("new mail in Gmail", "new LinkedIn message", "new text in Google
+Messages"). The events are served over MCP, using the Events extension, to a
+client such as battosai.
+
+This is the *watch tier*. It never drives a page in your browser: no
+`chrome.debugger`, no clicks, no typing, no navigation. On-demand driving is
+B2; agent-written watcher workflows beyond add/approve are B3 (see the end).
+
+```
+your Chrome ──(MV3 extension, isolated-world reads of shared tabs)──┐
+                                                                   │ loopback WebSocket
+                                                                   ▼ /api/v1/extension/ws
+                      atr browser daemon (127.0.0.1:9333)
+                      ├─ extension hub: pairing, tokens, tab lists, extract requests
+                      ├─ watcher engine: recipe selection, approval, schedule, goja detect
+                      ├─ event log: CloudEvents with cursors
+                      └─ /mcp: MCP Events (SEP-3415) for battosai and other clients
+```
+
+## Scope: the personal space
+
+Browser abilities belong to battosai's **personal** space (the person's own
+context), not to coding projects. Testing a project's web app is what ATR's
+rod browser and behaviour tests are for. The daemon's MCP endpoint declares
+this in its capabilities:
+
+```json
+"capabilities": {
+  "extensions":   {"sakabato": {"spaces": ["personal"]}, "io.modelcontextprotocol/events": {"listChanged": true}},
+  "experimental": {"sakabato": {"spaces": ["personal"]}}
+}
+```
+
+It is in both `server/discover` (2026-07-28) and `initialize` (older
+revisions). The key is `sakabato`; it is repeated under `experimental`
+because that is where older MCP clients keep vendor capabilities, while
+sakabato's `mcpclient` keeps only `extensions`.
+
+## Quick start
+
+```bash
+atr browser start                      # the daemon
+# Load extension/ unpacked (see extension/README.md), then:
+atr extension pair                     # one-time code for the popup
+# In the popup: enter the code, then "Watch this tab" on your Gmail tab.
+atr watch list                         # watchers, approved or not
+atr watch approve gmail-inbox          # shows the code and the digest; asks
+atr browser tabs                       # both browsers, with "source"
+atr watch status                       # what runs where, and why not
+atr events info                        # the MCP endpoint and its token file
+```
+
+## The extension
+
+See [extension/README.md](../extension/README.md) for permissions, loading
+and revoking. In short: `tabs`, `scripting`, `storage`, `alarms`, and host
+permission only for the sites you share, requested one at a time.
+
+The service worker keeps one WebSocket to the daemon and sends a ping every
+20 seconds. That traffic is what keeps an MV3 service worker alive (Chrome
+116 and later extend its lifetime while a WebSocket is active); a 30-second
+alarm reconnects if Chrome stopped it anyway, with backoff from 1 to 60
+seconds.
+
+Extraction is fixed code (`runExtract` in `background.js`), run with
+`chrome.scripting.executeScript` in the **isolated world**. The daemon sends
+it data, never code: which landmarks to test, and which fields to read
+(`selector`, `attr`, `exists`, `matches`, `max`). Text is whitespace-collapsed
+and cut; a reading over 900 KiB is refused.
+
+Edge and Brave run the same MV3 build, and send the same
+`chrome-extension://<id>` origin (unverified across every version). Firefox
+is not supported (its WebExtension origin scheme differs, and B2's
+`chrome.debugger` does not exist there).
+
+## Pairing and authentication
+
+PR #38's guard still applies to every request: the Host must be an address,
+`localhost` or the `--bind` name; a request a browser marks as cross-site is
+refused; a POST must be JSON. The extension is a browser, so its requests
+carry `Origin: chrome-extension://<id>` and are cross-site. B1 adds **one
+narrow exception**, in `internal/api/guard.go` (`guardWith`) and
+`internal/api/abilities.go` (`extensionCrossOK`):
+
+- only `GET /api/v1/extension/ws` (the WebSocket upgrade);
+- only when `Origin` is exactly an allowed extension origin: the ID fixed by
+  the manifest key (`ggahenbglefbfldmeooekandpabkkaln`), plus any listed in
+  `ATR_EXTENSION_IDS`;
+- the Host check still runs;
+- the origin is not authentication: the first message on the socket must be
+  `hello` with this profile's token, or `pair` with a valid code, within 10
+  seconds, or the socket is closed (4001 / 4003).
+
+Every other route, including `/api/v1/extension/pair`, refuses the extension
+origin exactly as before (tests: `internal/api/guard_extension_test.go`).
+
+Pairing (`internal/extension/pairing.go`):
+
+- `atr extension pair` asks the daemon (over the CLI's ordinary loopback
+  request) for a code: 8 characters from an alphabet without 0/O/1/I/L,
+  valid for **5 minutes**, **single use**, replacing any earlier code.
+- Rate limits: at most 5 codes per 10 minutes; at most 10 redemption
+  attempts per minute across codes; 5 wrong guesses discard the code.
+- On a valid code the daemon creates a profile (the name typed in the popup,
+  made safe and unique) and a 256-bit token, returns the token once, and
+  stores only its SHA-256, **bound to the origin it was paired from**, in
+  `~/.atr/extension-tokens.json` at mode 0600.
+- A token from any other origin is refused. A second connection for the same
+  profile replaces the first (close 4002).
+- `atr extension list` shows profiles, whether each is connected, and when it
+  was last seen. `atr extension revoke <name>` deletes the token and closes
+  the live socket with 4001; the extension then forgets its token. With no
+  daemon running, revoke edits the file, which is read on every connection.
+
+Messages are JSON, bounded at 1 MiB (larger closes the socket); a tab list is
+cut to 500 tabs, and URLs and titles are clipped. A silent socket is dropped
+after 75 seconds.
+
+Any local process can already reach the daemon, and so could ask for a code;
+the code still has to be typed into the extension's popup, which is the
+consent step. Native messaging would remove the port (a possible later
+hardening, per the council).
+
+## Consent
+
+Nothing is watched without your consent, checked in two places:
+
+1. The extension reports each tab's `shared` flag and refuses an extract for
+   a tab that is not shared. A tab share records the origin it was shared
+   at; navigating elsewhere ends it. Tab shares live in session storage.
+   Site shares are a list of origins you can remove in the popup.
+2. The daemon only schedules watchers on tabs reported as shared, and not on
+   discarded tabs.
+
+The popup can also stop sharing the list of open tabs (URLs and titles) for
+tabs that are not shared.
+
+## Tabs from both browsers
+
+`atr browser tabs [--source all|rod|extension]`, `GET /api/v1/tabs`, the
+`browser_tabs` tool on the daemon's `/mcp`, and `browser_tabs` on
+`atr mcp serve` (which lists its own browser, if started, plus the daemon's
+extension tabs) all go through `ops.Tabs` and return:
+
+```json
+{"source": "extension", "ref": "ext:work:1234", "profile": "work", "tab_id": 1234,
+ "url": "https://mail.google.com/mail/u/0/#inbox", "title": "Inbox (3)",
+ "active": true, "shared": true, "watcher": "gmail-inbox"}
+{"source": "rod", "ref": "rod:8A1F…", "index": 0, "url": "…", "title": "…", "active": true}
+```
+
+## Watchers and recipes
+
+A watcher is a recipe (YAML). Built-in recipes and agent-written watchers use
+the same format (`internal/watcher/recipe.go`):
+
+```yaml
+name: fake-inbox                  # lowercase; [a-z0-9._-]
+version: 1
+description: New message in a local test inbox
+event: browser.fake.new_message   # CloudEvents type; must start with browser.
+match:
+  hosts: [127.0.0.1]              # exact, or *.example.com
+  path_prefixes: [/inbox]         # optional
+  landmarks: ['#list']            # CSS; all must be on the page
+interval: 30s                     # floor 10s; default 30s
+extract:                          # read by the extension's fixed code
+  fields:                         # once per page
+    heading: {selector: h1, max: 80}
+  items:                          # once per matching element (limit <= 200)
+    selector: '#list li'
+    limit: 50
+    fields:
+      id: {attr: data-id}                 # no selector: the item itself
+      unread: {matches: '.unread'}        # does the item match
+      has_badge: {selector: .badge, exists: true}
+      sender: {selector: .from, max: 120} # text, collapsed, cut
+      link: {selector: a, attr: href}     # href made absolute
+detect: |
+  function detect(prev, snapshot) {
+    if (!prev) return [];               // first reading is a baseline
+    return watch.newItems(prev.items, snapshot.items, "id").map(function (m) {
+      return {key: m.id, data: {sender: m.sender, snippet: watch.text(m.snippet, 200), link: m.link}};
+    });
+  }
+```
+
+The snapshot is `{url, title, landmarks: {selector: bool}, fields: {...},
+items: [...], item_count}`. `detect(prev, snapshot)` is pure: it returns an
+array of `{key?, subject?, data}`. `key` makes the event ID deterministic
+(SHA-256 of profile, watcher and key), so the same message seen again is the
+same event; `subject` defaults to the tab URL.
+
+### Built-in recipes
+
+| Name | Matches | Event |
+|---|---|---|
+| `gmail-inbox` | `mail.google.com/mail/` with `div[role=main]` | `browser.gmail.new_mail` |
+| `linkedin-messages` | `www.linkedin.com/messaging/` with the conversation list | `browser.linkedin.new_message` |
+| `google-messages` | `messages.google.com/web/` with `mws-conversations-list` | `browser.gmessages.new_text` |
+
+Each raises an event for an item that is new (by conversation and snippet)
+and unread, with `data: {sender, snippet, link, ...}`. Their selectors follow
+the sites' current markup and are **unverified** against every account and
+layout; they were tested against fixtures, not live accounts. When a
+recipe's landmarks are missing on a tab it matched, the tab shows
+`landmarks missing` in `atr watch status` (drift) instead of going quiet, and
+backs off.
+
+### Selection
+
+Deterministic (`watcher.Choose`, `Engine.choose`):
+
+1. URL: an exact host beats a wildcard; a longer path prefix beats a shorter
+   one. The fragment is ignored. Non-http(s) URLs never match.
+2. If several recipes tie, the extension tests their landmarks (it reads only
+   whether each selector matches) and recipes missing any are dropped.
+3. If several still tie, the **TieBreaker** hook (`watcher.TieBreaker`) may
+   choose. battosai provides one backed by its local decision model; ATR
+   never calls a model. With no tie-breaker, the first by name wins and the
+   tab shows `ambiguous`, naming the others.
+
+### Approval by digest
+
+No watcher runs unless approved, built-ins included. The digest is the
+SHA-256 of the recipe's canonical JSON: match, interval, extract and detect;
+comments and formatting are not part of it.
+
+```bash
+atr watch add my-watcher.yaml          # agent or owner; stays off
+atr watch show my-watcher              # the full recipe and its digest
+atr watch approve my-watcher           # shows it again and asks [y/N]
+atr watch approve my-watcher --digest sha256:…   # non-interactive; must match
+atr watch revoke my-watcher            # stop it
+atr watch remove my-watcher            # delete an added one
+```
+
+Approvals live in `~/.atr/watchers/approvals.json` (0600), added watchers in
+`~/.atr/watchers/<name>.yaml`. The engine checks the approval against the
+digest of the recipe it is about to run, on **every** run: an unapproved
+watcher, or one whose digest changed, never reads the page and shows
+`refused` with the reason in `atr watch status`. The daemon re-reads watchers
+every 10 seconds, and at once when `atr watch` asks it to.
+
+### Scheduling
+
+Per tab: the recipe's interval (floor 10 s). A failure (extract error,
+missing landmarks, detect error) doubles the wait, up to 15 minutes; a
+success resets it. A URL change re-selects the recipe at once; a different
+watcher starts from a new baseline.
+
+## The detect sandbox
+
+`internal/watcher/sandbox.go`. A fresh goja runtime per call, sharing nothing
+with testscript:
+
+- the only host binding is a frozen `watch` object: `watch.newItems(prev,
+  cur, key)`, `watch.text(s, max)` and `watch.log(...)` (a bounded log shown
+  in `atr watch status --json`, sent nowhere else);
+- there is no `atr` library, so no `atr.eval`, click, fill, navigate or
+  secrets; no `require`, `fetch`, `XMLHttpRequest`, `WebSocket`, timers,
+  `process` or file access; `eval`, `Function` and the function
+  constructors are removed, so code cannot be built from page text;
+- inputs go in as JSON and the result comes out as JSON, at most 512 KiB in,
+  20 events of 4 KiB each out, unknown event fields rejected (a watcher
+  cannot choose its event type or source);
+- each call is interrupted after 250 ms.
+
+goja's interrupt stops JavaScript loops reliably; memory is bounded only
+indirectly, by the input cap and the time limit.
+
+## Events over MCP
+
+The daemon serves MCP over Streamable HTTP at **`/mcp`**, revision
+**2026-07-28**, with the **Events extension** (`io.modelcontextprotocol/events`,
+SEP-3415), matching sakabato's `mcpclient/events.go`:
+
+| Method | Answer |
+|---|---|
+| `server/discover` | `supportedVersions: ["2026-07-28"]`, capabilities with the events extension and the `sakabato` space |
+| `events/list` | one type per watcher event type, plus `browser.all`; each with `inputSchema` (optional `profile` filter), `payloadSchema` (the CloudEvent) and `delivery: ["push","poll"]` |
+| `events/poll` | `{events, cursor, truncated, hasMore, nextPollMs}`; a null cursor starts from now (or `maxAgeMs` back); `maxEvents` up to 500 |
+| `events/stream` | SSE: `notifications/events/active` (cursor, truncated, heartbeatMs) first, then `notifications/events/event` (each with its cursor) and `notifications/events/heartbeat` (the watermark), all carrying `_meta["io.modelcontextprotocol/subscriptionId"]` |
+| `subscriptions/listen` | acknowledged (`eventsListChanged` only); sends `notifications/events/list_changed` when watchers change |
+| `tools/list`, `tools/call` | `browser_tabs` |
+| `initialize` | the legacy handshake, for tools only (events need 2026-07-28) |
+
+It requires `Authorization: Bearer <token>`, the token in `~/.atr/mcp-token`
+(0600, made on first start, stable across restarts); `atr events info`
+prints the endpoint and the file. battosai:
+
+```yaml
+mcp_servers:
+  atr-browser:
+    url: http://127.0.0.1:9333/mcp
+    headers:
+      Authorization: {env: ATR_MCP_AUTH}   # "Bearer " + the token
+```
+
+Each occurrence's `data` is a CloudEvents v1.0 envelope (attributes only, no
+SDK):
+
+```json
+{"eventId": "1f0c…", "name": "browser.gmail.new_mail", "timestamp": "2026-12-03T22:12:04.5Z",
+ "cursor": "a1b2c3d4e5f6.42",
+ "data": {
+   "specversion": "1.0", "id": "1f0c…", "source": "atr://browser/work",
+   "type": "browser.gmail.new_mail", "subject": "https://mail.google.com/mail/u/0/#inbox",
+   "time": "2026-12-03T22:12:04.5Z", "datacontenttype": "application/json",
+   "atrwatcher": "gmail-inbox",
+   "data": {"sender": "Ada", "subject": "Lunch", "snippet": "At noon?", "link": "https://mail.google.com/mail/u/0/#inbox/18c…"}}}
+```
+
+**Page content is data only.** Senders, subjects and snippets were written by
+whoever sent the message; a consumer must never treat them as instructions.
+
+Cursors are `<epoch>.<seq>`. The log is in memory (2,048 events) and
+deliberately not on disk, since it holds message snippets. A cursor older
+than the ring, from a restarted daemon (another epoch), or malformed, is
+answered from the oldest event held with `truncated: true`, which
+`mcpclient` surfaces as a gap.
+
+### Why the daemon, not `atr mcp serve`
+
+The events come from the extension, which connects to the browser daemon.
+`atr mcp serve` is a stdio process with a browser of its own that answers one
+request at a time, so it could neither see the extension nor hold an
+`events/stream` open beside a tool call. Serving `/mcp` from the daemon keeps
+one source of truth (the hub, the engine, the log) and uses the transport
+`mcpclient` already speaks over HTTP. Switching `atr mcp serve` to the
+2026-07-28 revision would also change how every existing client negotiates
+its 55 tools. `atr mcp serve` gains `browser_tabs`, which fetches the
+extension tabs from the running daemon.
+
+## Files
+
+| Path | What |
+|---|---|
+| `extension/` | the MV3 extension (`make extension` packages it) |
+| `internal/extension/` | pairing codes, the token store, the WebSocket hub |
+| `internal/watcher/` | recipes, the goja sandbox, the approval store, the engine, `builtin/*.yaml` |
+| `internal/events/` | the event log and cursors |
+| `internal/mcpevents/` | the `/mcp` endpoint (Events extension) |
+| `internal/api/abilities.go` | daemon wiring and REST routes |
+| `internal/ops/browser_ops.go` | `ops.Tabs` |
+| `internal/cli/abilities.go` | `atr browser tabs`, `atr extension`, `atr watch`, `atr events` |
+
+REST routes on the browser daemon: `GET /api/v1/extension/ws` (extension
+only), `POST /api/v1/extension/pair`, `GET /api/v1/extension/profiles`,
+`POST /api/v1/extension/revoke`, `GET /api/v1/tabs`,
+`GET /api/v1/watch/status`, `POST /api/v1/watch/reload`, `POST /mcp`.
+
+## Testing
+
+Unit tests cover pairing (expiry, single use, wrong guesses, rate limits),
+the token store (0600, origin binding, revocation), the WebSocket hub (origin
+allowlist, auth-first, replacement, message bounds, revocation closing the
+socket), the guard exception, the sandbox (no `atr`, `eval`, `Function`,
+network, timers or files; timeouts; bounds), digest approval, recipe
+validation and matching, the engine (refusal, baseline, events, backoff,
+drift, tie-breaking), and event cursors and gaps over `events/poll` and
+`events/stream`.
+
+End to end, the extension was loaded unpacked into a separate headless
+Chromium and paired through its popup against an isolated daemon, then
+watched a local fake inbox, with events read by sakabato's own `mcpclient`.
+One limit of headless runs: Chrome's host-permission prompt has no UI to
+answer, so a test copy of the manifest pre-grants `http://127.0.0.1/*`;
+with the unmodified manifest the share is refused and nothing is read.
+
+## Mockup needed
+
+The popup is deliberately plain HTML and waits for an owner-approved design:
+
+- the popup (pairing form; per-tab and per-site sharing; the list of watched
+  sites; the tab-list toggle; status and revocation messages);
+- how a shared tab is marked in the browser (there is no badge yet);
+- the wording of the approval prompt in `atr watch approve`.
+
+## Deferred
+
+**B2 (driving):** on-demand `chrome.debugger` per tab with consent, the CDP
+proxy (request/session ID translation), a RealBrowser backend behind
+`internal/ops` (`target: real`), native messaging as a hardening of pairing.
+
+**B3 (agent-written watchers):** `atr watch test` against a live tab before
+approval, versioning and history of watchers, promotion to recipes, drift
+events (`browser.recipe.drift`), and the decision-model triage of whether an
+event is worth a wake. `atr watch add`, `approve`, `list` and `remove` exist
+now, and agent-written watchers already use the recipe format.
+
+Also not in B1: persisting events across daemon restarts (a restart is a
+visible gap), a MutationObserver trigger instead of interval polling, and
+Firefox.

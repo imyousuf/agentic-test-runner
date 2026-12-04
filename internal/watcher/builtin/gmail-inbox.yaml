@@ -1,0 +1,48 @@
+# Gmail inbox: a new unread conversation, or new mail in one, raises
+# browser.gmail.new_mail. Selectors follow Gmail's current list markup and
+# are unverified against every account layout; when the landmark is missing
+# the watcher reports drift instead of going quiet.
+name: gmail-inbox
+version: 1
+description: New mail in the Gmail inbox list
+event: browser.gmail.new_mail
+match:
+  hosts: [mail.google.com]
+  path_prefixes: [/mail/]
+  landmarks: ['div[role="main"]']
+interval: 30s
+extract:
+  fields:
+    account: {selector: 'a[aria-label*="Google Account"]', attr: aria-label, max: 200}
+  items:
+    selector: 'div[role="main"] tr.zA'
+    limit: 50
+    fields:
+      thread: {selector: '[data-legacy-thread-id]', attr: data-legacy-thread-id}
+      unread: {matches: '.zE'}
+      sender: {selector: '.yX .yW [email]', attr: name, max: 120}
+      sender_email: {selector: '.yX .yW [email]', attr: email, max: 200}
+      subject: {selector: '.bog', max: 200}
+      snippet: {selector: '.y2', max: 200}
+      when: {selector: '.xW span[title]', attr: title, max: 80}
+detect: |
+  function detect(prev, snapshot) {
+    // The first reading is a baseline: what is already there is not news.
+    if (!prev || !snapshot.items) return [];
+    var key = ["thread", "snippet"];
+    var fresh = watch.newItems(prev.items, snapshot.items, key);
+    var base = snapshot.url.split("#")[0];
+    return fresh.filter(function (m) { return m.unread; }).map(function (m) {
+      return {
+        key: m.thread + "|" + m.snippet,
+        data: {
+          sender: m.sender || m.sender_email,
+          sender_email: m.sender_email,
+          subject: watch.text(m.subject, 200),
+          snippet: watch.text(String(m.snippet || "").replace(/^\s*-\s*/, ""), 200),
+          link: m.thread ? base + "#inbox/" + m.thread : snapshot.url,
+          received: m.when
+        }
+      };
+    });
+  }

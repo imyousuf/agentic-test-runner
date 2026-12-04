@@ -36,6 +36,16 @@ This is internal/remote's guard, less what the live view needs for its own
 page: the daemons serve no page, so nothing on one is ever same-origin.
 */
 func guard(bind string, next http.Handler) http.Handler {
+	return guardWith(bind, next, nil)
+}
+
+// guardWith is guard with one narrow exception: a request for which
+// crossOK returns true skips the cross-site check (and only that). The
+// browser daemon uses it for the extension's WebSocket alone, from the exact
+// extension origin; the extension then has to authenticate with its paired
+// token in its first message. Every other route, and that route from any
+// other origin, is guarded as before.
+func guardWith(bind string, next http.Handler, crossOK func(*http.Request) bool) http.Handler {
 	bindName := ""
 	if h := hostOnly(bind); h != "" && net.ParseIP(h) == nil {
 		bindName = h
@@ -46,7 +56,7 @@ func guard(bind string, next http.Handler) http.Handler {
 				"given with --bind, not to "+r.Host, http.StatusForbidden)
 			return
 		}
-		if crossSite(r) {
+		if crossSite(r) && (crossOK == nil || !crossOK(r)) {
 			http.Error(w, "refused a request from another site", http.StatusForbidden)
 			return
 		}

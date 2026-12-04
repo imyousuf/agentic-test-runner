@@ -1,0 +1,38 @@
+# Google Messages for web: an unread conversation with a new last message
+# raises browser.gmessages.new_text. Element names are the web app's custom
+# elements and unverified; drift is reported through the landmark.
+name: google-messages
+version: 1
+description: New text in Google Messages for web
+event: browser.gmessages.new_text
+match:
+  hosts: [messages.google.com]
+  path_prefixes: [/web/]
+  landmarks: ['mws-conversations-list']
+interval: 30s
+extract:
+  items:
+    selector: 'mws-conversation-list-item'
+    limit: 40
+    fields:
+      link: {selector: 'a[href*="/web/conversations/"]', attr: href}
+      unread: {selector: '.unread, [data-e2e-is-unread="true"]', exists: true}
+      sender: {selector: '[data-e2e-conversation-name], h2 .name', max: 120}
+      snippet: {selector: 'mws-conversation-snippet', max: 200}
+      when: {selector: 'mws-relative-timestamp', max: 40}
+detect: |
+  function detect(prev, snapshot) {
+    if (!prev || !snapshot.items) return [];
+    var fresh = watch.newItems(prev.items, snapshot.items, ["link", "snippet"]);
+    return fresh.filter(function (m) { return m.unread; }).map(function (m) {
+      return {
+        key: m.link + "|" + m.snippet,
+        data: {
+          sender: watch.text(m.sender, 120),
+          snippet: watch.text(m.snippet, 200),
+          link: m.link || snapshot.url,
+          received: m.when
+        }
+      };
+    });
+  }
