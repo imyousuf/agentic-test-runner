@@ -24,7 +24,6 @@ let retryMs = 1000;
 let tabsTimer = null;
 let nextRequest = 1;
 const pending = new Map(); // request ID -> resolve
-let disconnecting = false;
 
 async function settings() {
   const s = await chrome.storage.local.get({ port: DEFAULT_PORT, token: "", profile: "" });
@@ -99,9 +98,17 @@ let mutating = Promise.resolve();
 // a Disconnect nor be lost to an ordinary dropped connection.
 let credGen = 0;
 
-function forgetCredentials() {
+// forgetAll records the decision and queues forgetting both the token and
+// everything followed, in one step, at the moment it is called: callers call
+// it before any await, so a share or pairing the person makes afterwards is
+// queued after it and is not wiped by it.
+function forgetAll() {
   credGen++;
-  return mutate(() => chrome.storage.local.set({ token: "", profile: "" }));
+  const both = Promise.all([
+    mutate(() => chrome.storage.local.set({ token: "", profile: "" })),
+    forgetEverything(),
+  ]);
+  return both;
 }
 function mutate(fn) {
   const next = mutating.then(fn, fn);
@@ -145,7 +152,7 @@ async function connect(pair) {
     ws = null;
     for (const resolve of pending.values()) resolve({ ok: false, error: "disconnected" });
     pending.clear();
-    if (ev.code === 4001 && !(sock.atr && sock.atr.authed) && !disconnecting) {
+    if (ev.code === 4001 && !(sock.atr && sock.atr.authed)) {
       // Refused before anything proved it was the daemon. That may be the
       // daemon not knowing the token, or whatever else holds the port, so
       // nothing is forgotten on its word: retry later, and the popup says
@@ -156,16 +163,10 @@ async function connect(pair) {
       return;
     }
     if (ev.code === 4001) {
-      // Revoked by the daemon this browser authenticated to, or the
-      // "Disconnect" the person asked for: forget the token.
-      await forgetCredentials();
-      await forgetEverything();
-      if (disconnecting) {
-        disconnecting = false;
-        setStatus("unpaired");
-      } else {
-        setStatus("revoked", ev.reason || "the daemon refused this browser's token; pair again");
-      }
+      // Revoked by the daemon this browser authenticated to: forget the
+      // token. (Disconnect detaches its socket first, so it never gets here.)
+      await forgetAll();
+      setStatus("revoked", ev.reason || "the daemon refused this browser's token; pair again");
       return;
     }
     if (ev.code === 4003) {
@@ -491,7 +492,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         // Taken now, before any wait: a Disconnect or another pairing that
         // comes while this one is still starting moves credGen past it.
         const gen = ++credGen;
-        await forgetEverything();
+        await forgetEverything(); // queued before the connection is opened
         await connect({ code, label: browserName(), port, gen });
         return { ok: true };
       }
@@ -500,22 +501,26 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return { ok: true };
       case "request":
         return request(msg.kind, msg.url);
-      case "disconnect":
-        // Revoke this profile on the daemon; the 4001 close that follows
-        // clears the token. Offline, just forget it here.
-        // Revoking on the daemon is best effort; forgetting here is not.
-        if (ws && ws.readyState === WebSocket.OPEN && ws.atr && ws.atr.authed) {
-          disconnecting = true;
-          await request("disconnect");
-        }
-        disconnecting = false;
+      case "disconnect": {
+        // Decided now, before any wait: forgetting is queued at once, so
+        // nothing the person does next is undone by this. Revoking on the
+        // daemon is best effort: the request is sent, not waited for.
+        const done = forgetAll();
+        const sock = ws;
+        ws = null;
         clearTimeout(retryTimer);
-        if (ws) { ws.onclose = null; ws.close(); ws = null; }
         clearInterval(pingTimer);
-        await forgetCredentials();
-        await forgetEverything();
+        if (sock) {
+          sock.onclose = null;
+          if (sock.readyState === WebSocket.OPEN && sock.atr && sock.atr.authed) {
+            sock.send(JSON.stringify({ type: "request", id: "r" + nextRequest++, kind: "disconnect" }));
+          }
+          sock.close();
+        }
+        await done;
         setStatus("unpaired");
         return { ok: true };
+      }
       case "share-tab":
         await mutate(async () => {
           const st = await sharedTabs();
