@@ -91,6 +91,18 @@ function send(msg, sock = ws) {
 // reads the latest state inside its turn, so two changes at once cannot
 // write back a share the other had ended.
 let mutating = Promise.resolve();
+
+// credGen counts the person's decisions about credentials: a new pairing and
+// a Disconnect (or a revoke) each move it on. A pairing commits its token only
+// if nothing has been decided since it started, and only in the same queue as
+// those decisions, so a slow pairing can neither override a newer pairing or
+// a Disconnect nor be lost to an ordinary dropped connection.
+let credGen = 0;
+
+function forgetCredentials() {
+  credGen++;
+  return mutate(() => chrome.storage.local.set({ token: "", profile: "" }));
+}
 function mutate(fn) {
   const next = mutating.then(fn, fn);
   mutating = next.catch(() => {});
@@ -118,7 +130,7 @@ async function connect(pair) {
   // the handshake in internal/extension/hub.go). Whatever else may be
   // listening on the port while the daemon is down learns nothing and gets
   // nothing done.
-  sock.atr = { pair, authed: false };
+  sock.atr = { pair, authed: false, gen: credGen };
   sock.onmessage = (ev) => {
     let m;
     try { m = JSON.parse(ev.data); } catch (e) { return; }
@@ -143,7 +155,7 @@ async function connect(pair) {
     if (ev.code === 4001) {
       // Revoked by the daemon this browser authenticated to, or the
       // "Disconnect" the person asked for: forget the token.
-      await chrome.storage.local.set({ token: "", profile: "" });
+      await forgetCredentials();
       await forgetEverything();
       if (disconnecting) {
         disconnecting = false;
@@ -232,16 +244,15 @@ async function handle(m, port, sock) {
       sock.close();
       return;
     }
-    if (stale()) return;
-    st.authed = true; // before the write, so a Disconnect after it sees an authed socket
-    await chrome.storage.local.set({ token: m.token, profile: m.profile, port });
-    if (stale()) {
-      // Disconnected or re-paired while the token was being saved: the
-      // newer choice wins.
-      const s = await settings();
-      if (s.token === m.token) await chrome.storage.local.set({ token: "", profile: "" });
-      return;
-    }
+    const saved = await mutate(async () => {
+      if (st.gen !== credGen) return false; // re-paired or disconnected since
+      await chrome.storage.local.set({ token: m.token, profile: m.profile, port });
+      return true;
+    });
+    // Saved, the pairing stands even if this connection has since dropped:
+    // the next connect uses it.
+    if (!saved || stale()) return;
+    st.authed = true;
   } else if (!st.authed) {
     return; // nothing is obeyed before the daemon has proved itself
   }
@@ -474,6 +485,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         // The port is saved only once the pairing succeeds ("paired"), so a
         // mistyped one never gets the old token sent to it.
         const port = Number(msg.port) || DEFAULT_PORT;
+        credGen++; // a slower, earlier pairing must not land after this one
         await forgetEverything();
         await connect({ code, label: browserName(), port });
         return { ok: true };
@@ -495,7 +507,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         clearTimeout(retryTimer);
         if (ws) { ws.onclose = null; ws.close(); ws = null; }
         clearInterval(pingTimer);
-        await chrome.storage.local.set({ token: "", profile: "" });
+        await forgetCredentials();
         await forgetEverything();
         setStatus("unpaired");
         return { ok: true };
