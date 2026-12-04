@@ -102,6 +102,7 @@ absolutely.
 `No console errors` and `No failed network requests` compile to real checks
 (`atr.consoleErrors()`, `atr.failedRequests()`) and are worth adding — but they
 are true of most broken pages, so they must never be the *only* expectations.
+An uncaught exception in the page counts as a console error.
 
 ### Notes for the compiler (optional, and the one that matters)
 

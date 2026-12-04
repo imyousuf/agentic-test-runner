@@ -551,6 +551,13 @@ server:
 
 The server exposes a REST API at `http://localhost:<port>/api/v1`:
 
+It listens on 127.0.0.1 unless started with `--bind`, and authenticates nobody,
+so it refuses what a web page could send it: a request whose `Host` is not an
+IP address, `localhost` or the `--bind` name (403), one the browser marks as
+coming from another site through `Sec-Fetch-Site` or `Origin` (403), and a
+POST without `Content-Type: application/json` (415). Calling it with curl:
+`curl -X POST -H 'Content-Type: application/json' -d '{"url":"…"}' http://localhost:9333/api/v1/navigate`.
+
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/health` | GET | Health check |

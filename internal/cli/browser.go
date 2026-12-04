@@ -26,6 +26,7 @@ var (
 	browserJSONOutput   bool
 	browserEndpoint     string
 	browserPort         int
+	browserBind         string
 	browserDataDir      string
 	browserPersistFlag  bool
 	browserHeadless     bool
@@ -135,6 +136,7 @@ func newBrowserStartCmd() *cobra.Command {
 		RunE:  runBrowserStart,
 	}
 	cmd.Flags().IntVar(&browserPort, "port", 0, "Server port (default: 9333)")
+	cmd.Flags().StringVar(&browserBind, "bind", api.DefaultBind, "Listen address; the daemon authenticates nobody, so anything but loopback exposes the browser")
 	cmd.Flags().BoolVar(&browserPersistFlag, "persist-session", false,
 		"Keep cookies/sessions after browser closes")
 	cmd.Flags().StringVar(&browserDataDir, "data-dir", "",
@@ -214,7 +216,10 @@ func runBrowserStart(cmd *cobra.Command, args []string) error {
 			"Warning: --persist-session not set; cookies and logins are lost when this browser stops")
 	}
 
-	state, err := api.StartDaemon(browserPort)
+	if warning := api.ExposureWarning(browserBind); warning != "" {
+		fmt.Fprintln(os.Stderr, warning)
+	}
+	state, err := api.StartDaemon(browserPort, browserBind)
 	if err != nil {
 		return err
 	}
@@ -326,6 +331,7 @@ func newBrowserServeCmd() *cobra.Command {
 		RunE:   runBrowserServe,
 	}
 	cmd.Flags().IntVar(&browserPort, "port", 9333, "Server port")
+	cmd.Flags().StringVar(&browserBind, "bind", api.DefaultBind, "Listen address")
 	return cmd
 }
 
@@ -337,6 +343,7 @@ func runBrowserServe(cmd *cobra.Command, args []string) error {
 
 	server, err := api.NewServer(api.ServerConfig{
 		Port:       browserPort,
+		Bind:       browserBind,
 		BrowserCfg: cfg.Behavior.Browser,
 		AppConfig:  cfg,
 	})
@@ -1079,7 +1086,9 @@ func apiRequestRaw(method, path string, body interface{}) (*api.APIResponse, err
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	if body != nil {
+	// The daemon refuses a POST that is not marked JSON, body or no body:
+	// that is what keeps a page on another site from posting to it.
+	if body != nil || method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
 	}
 
@@ -1183,6 +1192,22 @@ func getFirst(m map[string]interface{}, keys ...string) interface{} {
 }
 
 func summarizeMap(m map[string]interface{}) string {
+	// A console message: its text is the point, and the URL only says where
+	// it came from. An uncaught exception carries one, and would otherwise
+	// print as nothing but the page's address.
+	if level, ok := m["level"].(string); ok {
+		if text, ok := m["text"].(string); ok {
+			text, _, _ = strings.Cut(strings.TrimSpace(text), "\n")
+			out := "[" + level + "] " + text
+			if url, _ := m["url"].(string); url != "" {
+				if line, _ := m["line"].(float64); line > 0 {
+					url = fmt.Sprintf("%s:%d", url, int(line))
+				}
+				out += " (" + url + ")"
+			}
+			return out
+		}
+	}
 	if url, ok := m["url"].(string); ok {
 		return url
 	}

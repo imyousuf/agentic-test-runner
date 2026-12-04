@@ -60,6 +60,11 @@ type Browser struct {
 	// Target tracking for detecting manually opened tabs
 	targetIDs map[proto.TargetTargetID]*rod.Page
 
+	// touchTargets holds the pages SetViewport gave a phone-sized viewport,
+	// which emulate a touch screen; Click taps those rather than clicks.
+	// Guarded by mu.
+	touchTargets map[proto.TargetTargetID]bool
+
 	// Spoofed user agent derived from the actual browser version
 	spoofedUA       string
 	spoofedPlatform string
@@ -146,6 +151,7 @@ func New(cfg config.BrowserConfig) (*Browser, error) {
 		consoleMessages: make([]ConsoleMessage, 0),
 		networkRequests: make([]NetworkRequest, 0),
 		targetIDs:       make(map[proto.TargetTargetID]*rod.Page),
+		touchTargets:    make(map[proto.TargetTargetID]bool),
 	}, nil
 }
 
@@ -897,13 +903,11 @@ func (b *Browser) adoptTarget(id proto.TargetTargetID) (*rod.Page, bool, error) 
 	// renderer is wedged, and the lock only guards the bookkeeping.
 	b.setupEventListeners(page)
 
+	touch := false
 	if headless {
 		// No physical window, so the viewport has to be stated.
 		if viewport.Width > 0 && viewport.Height > 0 {
-			_ = page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
-				Width:  viewport.Width,
-				Height: viewport.Height,
-			})
+			touch, _ = emulateDevice(page, viewport.Width, viewport.Height, 0)
 		}
 	} else {
 		// Clear any stale override so the page uses the real window size.
@@ -915,6 +919,9 @@ func (b *Browser) adoptTarget(id proto.TargetTargetID) (*rod.Page, bool, error) 
 	b.mu.Lock()
 	b.pages = append(b.pages, page)
 	b.targetIDs[id] = page
+	if touch {
+		b.touchTargets[id] = true
+	}
 	if b.current < 0 {
 		b.current = len(b.pages) - 1
 	}
@@ -924,6 +931,43 @@ func (b *Browser) adoptTarget(id proto.TargetTargetID) (*rod.Page, bool, error) 
 }
 
 func (b *Browser) setupEventListeners(page *rod.Page) {
+	// An uncaught exception never goes through the console API, so without
+	// this a page whose script throws reads as a clean console.
+	//
+	// Only the page's own exceptions count. ATR runs script of its own in
+	// isolated worlds (the HUD's among them), and one of those throwing is
+	// not the page's fault; it would fail a test's "No console errors". The
+	// worlds are told apart by the contexts Chrome reports: a context whose
+	// auxData says it is not the default one is an isolated world. All four
+	// callbacks run on one subscription, in order, so the set needs no lock.
+	//
+	// This subscribes first so that, on a fresh session, its Runtime.enable
+	// is the one Chrome answers by reporting every existing context.
+	isolated := map[proto.RuntimeExecutionContextID]bool{}
+	go page.EachEvent(
+		func(e *proto.RuntimeExecutionContextCreated) {
+			if isDefault, ok := e.Context.AuxData["isDefault"]; ok && !isDefault.Bool() {
+				isolated[e.Context.ID] = true
+			}
+		},
+		func(e *proto.RuntimeExecutionContextDestroyed) {
+			delete(isolated, e.ExecutionContextID)
+		},
+		func(*proto.RuntimeExecutionContextsCleared) {
+			clear(isolated)
+		},
+		func(e *proto.RuntimeExceptionThrown) {
+			if d := e.ExceptionDetails; d != nil && isolated[d.ExecutionContextID] {
+				return
+			}
+			msg := exceptionMessage(e.ExceptionDetails)
+
+			b.consoleMu.Lock()
+			defer b.consoleMu.Unlock()
+			b.consoleMessages = append(b.consoleMessages, msg)
+		},
+	)()
+
 	// Listen for console messages
 	go page.EachEvent(func(e *proto.RuntimeConsoleAPICalled) {
 		b.consoleMu.Lock()
@@ -1117,6 +1161,7 @@ func (b *Browser) forgetPages(gone []*rod.Page) {
 			}
 			b.pages = append(b.pages[:i], b.pages[i+1:]...)
 			delete(b.targetIDs, proto.TargetTargetID(dead.TargetID))
+			delete(b.touchTargets, proto.TargetTargetID(dead.TargetID))
 			delete(b.ownedPages, dead)
 			switch {
 			case b.current == i:
@@ -1515,6 +1560,7 @@ func (b *Browser) ClosePage(index int) error {
 		}
 		b.pages = append(b.pages[:i], b.pages[i+1:]...)
 		delete(b.targetIDs, page.TargetID)
+		delete(b.touchTargets, page.TargetID)
 		delete(b.ownedPages, page)
 		break
 	}
@@ -1786,6 +1832,8 @@ type ViewportSize struct {
 	Width             int     `json:"width"`
 	Height            int     `json:"height"`
 	DeviceScaleFactor float64 `json:"deviceScaleFactor"`
+	// Touch is whether the page sees a touch screen.
+	Touch bool `json:"touch"`
 }
 
 // GetViewport returns the current viewport dimensions.
@@ -1798,7 +1846,8 @@ func (b *Browser) GetViewport() (*ViewportSize, error) {
 	result, err := page.Eval(`() => ({
 		width: window.innerWidth,
 		height: window.innerHeight,
-		deviceScaleFactor: window.devicePixelRatio
+		deviceScaleFactor: window.devicePixelRatio,
+		touch: navigator.maxTouchPoints > 0
 	})`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get viewport: %w", err)
@@ -1809,6 +1858,7 @@ func (b *Browser) GetViewport() (*ViewportSize, error) {
 		Width:             int(raw["width"].Num()),
 		Height:            int(raw["height"].Num()),
 		DeviceScaleFactor: raw["deviceScaleFactor"].Num(),
+		Touch:             raw["touch"].Bool(),
 	}, nil
 }
 
@@ -1836,23 +1886,59 @@ func (b *Browser) SetViewport(width, height int, dpr ...float64) (*ViewportSize,
 		prev = &ViewportSize{}
 	}
 
-	err = page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
-		Width:             width,
-		Height:            height,
-		DeviceScaleFactor: scaleFactor,
-		Mobile:            width < 768,
-	})
+	mobile, err := emulateDevice(page, width, height, scaleFactor)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to set viewport: %w", err)
+		return nil, nil, err
 	}
+	b.mu.Lock()
+	if mobile {
+		b.touchTargets[page.TargetID] = true
+	} else {
+		delete(b.touchTargets, page.TargetID)
+	}
+	b.mu.Unlock()
 
 	current := &ViewportSize{
 		Width:             width,
 		Height:            height,
 		DeviceScaleFactor: scaleFactor,
+		Touch:             mobile,
 	}
 
 	return prev, current, nil
+}
+
+// phoneWidth is the viewport width below which a page is a phone.
+const phoneWidth = 768
+
+// emulateDevice gives page a width x height viewport and reports whether that
+// makes it a phone. A phone-sized viewport is a phone: mobile metrics and a
+// touch screen, so pages take their touch paths (pointer: coarse, touch
+// events) and Click taps. A wider viewport turns both off again. A
+// scaleFactor of 0 leaves the device's own.
+//
+// The caller records the answer in touchTargets; this makes CDP calls, so it
+// must not run under b.mu.
+func emulateDevice(page *rod.Page, width, height int, scaleFactor float64) (bool, error) {
+	mobile := width < phoneWidth
+	err := page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
+		Width:             width,
+		Height:            height,
+		DeviceScaleFactor: scaleFactor,
+		Mobile:            mobile,
+	})
+	if err != nil {
+		return false, fmt.Errorf("failed to set viewport: %w", err)
+	}
+	touch := proto.EmulationSetTouchEmulationEnabled{Enabled: mobile}
+	if mobile {
+		maxPoints := 5
+		touch.MaxTouchPoints = &maxPoints
+	}
+	if err := touch.Call(page); err != nil {
+		return false, fmt.Errorf("failed to set touch emulation: %w", err)
+	}
+	return mobile, nil
 }
 
 // Evaluate executes JavaScript in the current page.
@@ -2203,6 +2289,7 @@ func (b *Browser) handleTargetDestroyed(id proto.TargetTargetID) {
 	// Find and remove the destroyed page
 	if page, exists := b.targetIDs[id]; exists {
 		delete(b.targetIDs, id)
+		delete(b.touchTargets, id)
 
 		// Find and remove from pages slice
 		for i, p := range b.pages {
@@ -2270,13 +2357,11 @@ func (b *Browser) syncExistingPages() {
 		// Set up event listeners
 		b.setupEventListeners(page)
 
+		touch := false
 		if b.config.Headless {
 			// In headless mode, override viewport since there's no physical window
 			if b.config.Viewport.Width > 0 && b.config.Viewport.Height > 0 {
-				_ = page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
-					Width:  b.config.Viewport.Width,
-					Height: b.config.Viewport.Height,
-				})
+				touch, _ = emulateDevice(page, b.config.Viewport.Width, b.config.Viewport.Height, 0)
 			}
 		} else {
 			// In headed mode, clear any stale viewport override so the page uses the real window size
@@ -2298,6 +2383,9 @@ func (b *Browser) syncExistingPages() {
 
 		b.pages = append(b.pages, page)
 		b.targetIDs[targetID] = page
+		if touch {
+			b.touchTargets[targetID] = true
+		}
 	}
 
 	if len(b.pages) > 0 && b.current < 0 {
@@ -2428,4 +2516,38 @@ func clearSessionRestore(userDataDir string) {
 	for _, dir := range []string{"Sessions", "Tabs"} {
 		_ = os.RemoveAll(filepath.Join(userDataDir, "Default", dir))
 	}
+}
+
+// exceptionMessage reports an uncaught exception the way DevTools prints it:
+// "Uncaught TypeError: …", at error level, with the script and line it was
+// thrown from. Chrome numbers lines from zero.
+func exceptionMessage(d *proto.RuntimeExceptionDetails) ConsoleMessage {
+	msg := ConsoleMessage{Level: "error", Timestamp: time.Now()}
+	if d == nil {
+		msg.Text = "Uncaught exception"
+		return msg
+	}
+	text := d.Text
+	if d.Exception != nil {
+		detail := d.Exception.Description
+		if detail == "" && d.Exception.Value.Val() != nil {
+			detail = fmt.Sprintf("%v", d.Exception.Value.Val())
+		}
+		if detail != "" {
+			if text == "" || text == "Uncaught" {
+				text = "Uncaught " + detail
+			} else {
+				text += " " + detail
+			}
+		}
+	}
+	if text == "" {
+		text = "Uncaught exception"
+	}
+	msg.Text = text
+	msg.URL = d.URL
+	if d.URL != "" || d.LineNumber > 0 {
+		msg.Line = d.LineNumber + 1
+	}
+	return msg
 }

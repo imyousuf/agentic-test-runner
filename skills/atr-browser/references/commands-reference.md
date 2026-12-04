@@ -6,14 +6,20 @@ Complete reference for all ATR browser commands with full flag documentation.
 
 ### start
 ```bash
-atr browser start [--port PORT]
+atr browser start [--port PORT] [--bind ADDR]
 ```
 
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--port` | HTTP server port | 9333 |
+| `--bind` | Listen address | 127.0.0.1 |
 
 Output includes server endpoint URL, PID, and state file location.
+
+The daemon authenticates nobody and drives a browser that may be logged in, so
+it listens on loopback only. `--bind 0.0.0.0` (or a LAN or tailnet address)
+lets anything that can reach that address drive the browser; it prints a
+warning when it does.
 
 ### stop
 ```bash
@@ -387,6 +393,12 @@ atr browser viewport [width height] [--preset NAME] [--dpr N]
 
 Without arguments, returns the current viewport size. With width and height, resizes the viewport. Changes trigger CSS media query re-evaluation without page reload.
 
+A viewport narrower than 768 pixels is a phone: mobile metrics and a touch
+screen (`pointer: coarse`, touch events, `navigator.maxTouchPoints` 5), and
+`click` taps instead of clicking. A double click stays a mouse double click.
+Setting a wider viewport turns touch off again. The result's `touch` field
+says which the page sees.
+
 Min: 320x480. Max: 3840x2160.
 
 Examples:
@@ -454,7 +466,9 @@ atr browser console [--limit N]
 |------|-------------|---------|
 | `--limit` | Maximum messages to return | 50 |
 
-Get console messages (log, warn, error).
+Get console messages (log, warn, error), including uncaught exceptions,
+reported at error level the way DevTools prints them
+(`Uncaught TypeError: …`) with the script URL and line.
 
 ### network
 ```bash

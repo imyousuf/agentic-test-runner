@@ -46,6 +46,9 @@ atr computer start --countdown-mode off      # no countdown (trusted batch runs)
 atr computer start --countdown 1             # 1-second countdown
 ```
 
+The daemon listens on 127.0.0.1 only: it authenticates nobody and drives the
+desktop. `--bind ADDR` opens it to other machines, with a warning.
+
 State and logs:
 - State: `~/.atr/computer.state`
 - Daemon log (where countdown messages appear): `~/.atr/computer.log`
