@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -37,6 +38,32 @@ type abilities struct {
 	cancel   context.CancelFunc
 }
 
+// ReadMCPToken returns the token clients on this machine send to the daemon,
+// or "" if there is none yet. The CLI and `atr mcp serve` send it on every
+// request; the daemon asks for it before it answers with anything from the
+// person's own browser.
+func ReadMCPToken() string {
+	path, err := MCPTokenPath()
+	if err != nil {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// bearerOK reports whether r carries the daemon's token.
+func (s *Server) bearerOK(r *http.Request) bool {
+	want := s.abilities.mcpToken
+	auth := r.Header.Get("Authorization")
+	if want == "" || len(auth) < 7 || !strings.EqualFold(auth[:7], "Bearer ") {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(auth[7:])), []byte(want)) == 1
+}
+
 // MCPTokenPath is ~/.atr/mcp-token.
 func MCPTokenPath() (string, error) {
 	home, err := os.UserHomeDir()
@@ -54,10 +81,17 @@ func loadOrCreateMCPToken() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if data, err := os.ReadFile(path); err == nil {
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
 		if t := strings.TrimSpace(string(data)); t != "" {
+			_ = os.Chmod(path, 0o600) // a copy restored with looser bits
 			return t, nil
 		}
+	case !os.IsNotExist(err):
+		// Unreadable is not missing: a new token would lock out every
+		// client configured with the old one.
+		return "", fmt.Errorf("reading %s: %w", path, err)
 	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -195,7 +229,7 @@ func (s *Server) initAbilitiesMCP() {
 				if err := ops.MapToStruct(args, &req); err != nil {
 					return nil, err
 				}
-				return s.tabs(ctx, req)
+				return s.tabs(ctx, req, true) // /mcp has checked the token already
 			},
 		}},
 	})
@@ -301,19 +335,47 @@ func (s *Server) handleExtensionRevoke(w http.ResponseWriter, r *http.Request) {
 	writeSuccess(w, map[string]any{"revoked": req.Profile})
 }
 
-func (s *Server) tabs(ctx context.Context, req ops.TabsRequest) (ops.TabsResult, error) {
+// tabs lists both browsers. The person's own browser is included only for a
+// caller holding the token (withExt); everyone else is told why it is not
+// there, as is a caller for whom it is empty.
+func (s *Server) tabs(ctx context.Context, req ops.TabsRequest, withExt bool) (ops.TabsResult, error) {
 	var ext []ops.ExtensionTab
-	for _, t := range s.abilities.hub.Tabs() {
+	note := ""
+	if !withExt {
+		if req.Source != "rod" {
+			note = "the person's own browser is listed only for a caller with the token in ~/.atr/mcp-token (atr sends it)"
+		}
+		res, err := ops.Tabs(ctx, s.browser, nil, req)
+		res.Note = note
+		return res, err
+	}
+	hubTabs := s.abilities.hub.Tabs()
+	if req.Source != "rod" && len(hubTabs) == 0 {
+		connected := false
+		if ps, err := s.abilities.hub.Profiles(); err == nil {
+			for _, p := range ps {
+				connected = connected || p.Connected
+			}
+		}
+		if connected {
+			note = "the extension is connected, but nothing is followed or shared in it"
+		} else {
+			note = "no extension is connected (atr extension pair, atr extension list)"
+		}
+	}
+	for _, t := range hubTabs {
 		ext = append(ext, ops.ExtensionTab{
 			Profile: t.Profile, TabID: t.TabID, URL: t.URL, Title: t.Title, Active: t.Active,
 			Shared: t.Shared, Watcher: s.abilities.engine.RecipeFor(t.Profile, t.TabID),
 		})
 	}
-	return ops.Tabs(ctx, s.browser, ext, req)
+	res, err := ops.Tabs(ctx, s.browser, ext, req)
+	res.Note = note
+	return res, err
 }
 
 func (s *Server) handleTabs(w http.ResponseWriter, r *http.Request) {
-	res, err := s.tabs(r.Context(), ops.TabsRequest{Source: r.URL.Query().Get("source")})
+	res, err := s.tabs(r.Context(), ops.TabsRequest{Source: r.URL.Query().Get("source")}, s.bearerOK(r))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -322,6 +384,12 @@ func (s *Server) handleTabs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWatchStatus(w http.ResponseWriter, r *http.Request) {
+	// It carries page text (a watcher's log lines and errors) from the
+	// person's own browser, so it needs the token, like /mcp.
+	if !s.bearerOK(r) {
+		writeError(w, http.StatusUnauthorized, "send the token in ~/.atr/mcp-token as a bearer token (atr does)")
+		return
+	}
 	writeSuccess(w, map[string]any{
 		"tabs":          s.abilities.engine.Status(),
 		"recipe_errors": s.abilities.engine.LoadErrors(),

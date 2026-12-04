@@ -55,12 +55,15 @@ func run(src, outDir string) error {
 			return err
 		}
 		if d.IsDir() {
-			if path != src && d.Name() == "test" {
-				return filepath.SkipDir // the tests are not part of the extension
+			// The tests, dot-directories and anything npm left behind are not
+			// part of the extension.
+			if path != src && (d.Name() == "test" || d.Name() == "node_modules" || strings.HasPrefix(d.Name(), ".")) {
+				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !packed(d.Name()) {
+		// A link could pull in a file from anywhere on the disk.
+		if d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() || strings.HasPrefix(d.Name(), ".") || !packed(d.Name()) {
 			return nil
 		}
 		rel, err := filepath.Rel(src, path)

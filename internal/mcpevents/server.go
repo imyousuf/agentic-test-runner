@@ -162,13 +162,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var m message
-	if err := json.Unmarshal(body, &m); err != nil || m.JSONRPC != "2.0" {
+	if err := json.Unmarshal(body, &m); err != nil {
 		writeReply(w, nil, nil, &rpcError{Code: -32700, Message: "parse error"})
+		return
+	}
+	if m.JSONRPC != "2.0" {
+		writeReply(w, nil, nil, &rpcError{Code: -32600, Message: `invalid request: jsonrpc must be "2.0"`})
 		return
 	}
 	if len(m.ID) == 0 || string(m.ID) == "null" {
 		// A notification or a response: nothing to answer.
 		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if c := m.ID[0]; c != '"' && c != '-' && (c < '0' || c > '9') {
+		writeReply(w, nil, nil, &rpcError{Code: -32600, Message: "invalid request: id must be a string or a number"})
 		return
 	}
 	var params map[string]json.RawMessage
@@ -199,8 +207,12 @@ func (s *Server) authorized(r *http.Request) bool {
 	if want == "" {
 		return false
 	}
-	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	return ok && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+	// The scheme name is case-insensitive (RFC 9110).
+	auth := r.Header.Get("Authorization")
+	if len(auth) < 7 || !strings.EqualFold(auth[:7], "Bearer ") {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(auth[7:])), []byte(want)) == 1
 }
 
 func complete(m map[string]any) map[string]any {
@@ -452,8 +464,13 @@ type sse struct {
 	mu sync.Mutex
 	w  http.ResponseWriter
 	f  http.Flusher
+	rc *http.ResponseController
 	id json.RawMessage
 }
+
+// sseWriteWait bounds each write: a client that keeps the connection open
+// but stops reading must not hold its stream (and shutdown) forever.
+const sseWriteWait = 30 * time.Second
 
 func startSSE(w http.ResponseWriter, id json.RawMessage) (*sse, bool) {
 	f, ok := w.(http.Flusher)
@@ -462,13 +479,14 @@ func startSSE(w http.ResponseWriter, id json.RawMessage) (*sse, bool) {
 	}
 	// The daemon's WriteTimeout would otherwise cut every stream after two
 	// minutes.
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, ": stream\n\n")
 	f.Flush()
-	return &sse{w: w, f: f, id: id}, true
+	return &sse{w: w, f: f, rc: rc, id: id}, true
 }
 
 func (s *sse) send(m any) error {
@@ -478,11 +496,12 @@ func (s *sse) send(m any) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_ = s.rc.SetWriteDeadline(time.Now().Add(sseWriteWait))
+	defer func() { _ = s.rc.SetWriteDeadline(time.Time{}) }()
 	if _, err := fmt.Fprintf(s.w, "event: message\ndata: %s\n\n", b); err != nil {
 		return err
 	}
-	s.f.Flush()
-	return nil
+	return s.rc.Flush()
 }
 
 func (s *sse) notify(method string, params map[string]any) error {
@@ -537,7 +556,15 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, id json.RawMessa
 	pending := first
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
-	for {
+	for round := 0; ; round++ {
+		// Events the log dropped before this stream could send them: the
+		// client is told it has a gap rather than left to think it has
+		// everything. (The first read's gap went out in "active".)
+		if pending.Truncated && round > 0 {
+			if out.notify("notifications/events/heartbeat", map[string]any{"cursor": pending.Cursor, "truncated": true}) != nil {
+				return
+			}
+		}
 		for _, e := range pending.Entries {
 			c := s.cfg.Log.CursorFor(e)
 			if out.notify("notifications/events/event", occurrence(sub.name, e, &c)) != nil {

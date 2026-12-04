@@ -304,3 +304,48 @@ func TestListenAcknowledges(t *testing.T) {
 	}
 	t.Fatal("no acknowledgement")
 }
+
+// A burst that overruns the log while a stream is open is reported as a gap
+// on that stream, not passed over in silence.
+func TestStreamReportsAGapItFellInto(t *testing.T) {
+	srv, log := newTestServer(t) // the log holds 8
+	name := "browser.test.new_message"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "s1", "method": "events/stream",
+		"params": map[string]any{"name": name, "arguments": map[string]any{}, "heartbeatMs": 60000}})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	sc := bufio.NewScanner(resp.Body)
+	next := func() sseMsg {
+		for sc.Scan() {
+			if data, ok := strings.CutPrefix(sc.Text(), "data: "); ok {
+				var m sseMsg
+				_ = json.Unmarshal([]byte(data), &m)
+				return m
+			}
+		}
+		t.Fatal("stream ended")
+		return sseMsg{}
+	}
+	if m := next(); m.Method != "notifications/events/active" {
+		t.Fatalf("first: %s", m.Method)
+	}
+	for i := 0; i < 200; i++ {
+		log.Append(events.Event{Type: name, Source: SourceFor("p"), Data: map[string]any{"n": i}})
+	}
+	for {
+		m := next()
+		if string(m.Params["truncated"]) == "true" {
+			return
+		}
+		if m.Method != "notifications/events/event" {
+			t.Fatalf("no gap reported before %s", m.Method)
+		}
+	}
+}

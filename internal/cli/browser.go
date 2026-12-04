@@ -1092,6 +1092,11 @@ func apiRequestRaw(method, path string, body interface{}) (*api.APIResponse, err
 	if body != nil || method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	// The daemon answers with anything from the person's own browser only
+	// to a caller holding this machine's token.
+	if t := api.ReadMCPToken(); t != "" {
+		req.Header.Set("Authorization", "Bearer "+t)
+	}
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)

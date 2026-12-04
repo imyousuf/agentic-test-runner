@@ -50,9 +50,13 @@ for watching, and which watcher applies.`,
 					Source, Ref, URL, Title, Watcher string
 					Active, Shared                   bool
 				} `json:"tabs"`
+				Note string `json:"note"`
 			}
 			b, _ := json.Marshal(res.Data)
 			_ = json.Unmarshal(b, &data)
+			if data.Note != "" {
+				fmt.Fprintf(os.Stderr, "Note: %s.\n", data.Note)
+			}
 			if len(data.Tabs) == 0 {
 				fmt.Println("No tabs.")
 				return nil
@@ -124,6 +128,9 @@ func newExtensionPairCmd() *cobra.Command {
 			var pc api.PairCode
 			b, _ := json.Marshal(res.Data)
 			_ = json.Unmarshal(b, &pc)
+			if len(pc.Code) != 8 {
+				return fmt.Errorf("the daemon did not return a pairing code; is it a build with the extension?")
+			}
 			code := pc.Code[:4] + "-" + pc.Code[4:]
 			if pc.Port != "" && pc.Port != "9333" {
 				// The popup has one field; a daemon on another port rides

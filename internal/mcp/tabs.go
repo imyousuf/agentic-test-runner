@@ -54,11 +54,17 @@ func daemonExtensionTabs(ctx context.Context) ([]ops.ExtensionTab, error) {
 	if err != nil {
 		return nil, err
 	}
+	if t := api.ReadMCPToken(); t != "" {
+		req.Header.Set("Authorization", "Bearer "+t)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("asking the daemon: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("the daemon answered %s; is it an older build without the extension?", resp.Status)
+	}
 	var body struct {
 		Success bool           `json:"success"`
 		Error   string         `json:"error"`

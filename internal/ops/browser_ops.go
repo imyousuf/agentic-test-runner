@@ -1052,6 +1052,9 @@ type TabInfo struct {
 type TabsResult struct {
 	Tabs  []TabInfo `json:"tabs"`
 	Count int       `json:"count"`
+	// Note says why the person's own browser is missing or empty, so an
+	// empty list is not mistaken for "no tabs open".
+	Note string `json:"note,omitempty"`
 }
 
 // ExtensionTab is an extension-reported tab, decoupled from the extension
