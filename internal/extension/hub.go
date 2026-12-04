@@ -2,6 +2,11 @@ package extension
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -165,6 +170,35 @@ type wire struct {
 	Kind     string          `json:"kind,omitempty"`
 	URL      string          `json:"url,omitempty"`
 	Data     json.RawMessage `json:"data,omitempty"`
+	Nonce    string          `json:"nonce,omitempty"`
+	Proof    string          `json:"proof,omitempty"`
+}
+
+/*
+The handshake. Each side proves it holds the profile's token without sending
+it, so whatever happens to be listening on the port while the daemon is down
+learns nothing it can use, and an extension never takes orders from it.
+
+	daemon    -> {"type":"challenge","nonce":Nd}
+	extension -> {"type":"hello","profile":P,"nonce":Ne,"proof":HMAC(K,"atr-ext-client|"+Nd+"|"+Ne)}
+	daemon    -> {"type":"welcome","profile":P,"proof":HMAC(K,"atr-ext-daemon|"+Nd+"|"+Ne)}
+
+K is the hex SHA-256 of the token, which is all the daemon keeps of it. The
+extension ignores everything until the daemon's proof checks out. Pairing has
+no token yet: it sends the one-time code instead of a hello, after the
+challenge, and gets the token back in "paired".
+*/
+
+func newNonce() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func proof(key, side, daemonNonce, extNonce string) string {
+	m := hmac.New(sha256.New, []byte(key))
+	m.Write([]byte("atr-ext-" + side + "|" + daemonNonce + "|" + extNonce))
+	return hex.EncodeToString(m.Sum(nil))
 }
 
 // ServeWS upgrades and serves one extension connection.
@@ -180,22 +214,36 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	ws.SetReadLimit(MaxMessageBytes)
 	_ = ws.SetReadDeadline(time.Now().Add(authTimeout))
+	_ = ws.SetWriteDeadline(time.Now().Add(writeWait))
+	dn := newNonce()
+	if ws.WriteJSON(wire{Type: "challenge", Nonce: dn}) != nil {
+		_ = ws.Close()
+		return
+	}
 
 	var first wire
 	if err := ws.ReadJSON(&first); err != nil {
 		closeWith(ws, CloseAuth, "authenticate first")
 		return
 	}
-	var profile Profile
 	switch first.Type {
 	case "hello":
-		profile, err = h.Store.Verify(first.Token, origin)
+		key, ok := h.Store.Lookup(first.Profile, origin)
+		if !ok || len(first.Nonce) < 32 ||
+			!hmac.Equal([]byte(first.Proof), []byte(proof(key, "client", dn, first.Nonce))) {
+			closeWith(ws, CloseAuth, "token refused: pair again")
+			return
+		}
+		profile, err := h.Store.VerifyHash(key, origin) // records when it was last seen
 		if err != nil {
 			closeWith(ws, CloseAuth, "token refused: pair again")
 			return
 		}
-		c := h.attach(ws, profile.Name)
-		if c.send(wire{Type: "welcome", Profile: profile.Name}) != nil {
+		c := h.attach(ws, profile.Name, origin, key)
+		if c == nil {
+			return
+		}
+		if c.send(wire{Type: "welcome", Profile: profile.Name, Proof: proof(key, "daemon", dn, first.Nonce)}) != nil {
 			c.close()
 			return
 		}
@@ -214,7 +262,10 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 			closeWith(ws, ClosePair, "could not store the pairing")
 			return
 		}
-		c := h.attach(ws, profile.Name)
+		c := h.attach(ws, profile.Name, origin, profile.TokenHash)
+		if c == nil {
+			return
+		}
 		if c.send(wire{Type: "paired", Profile: profile.Name, Token: token}) != nil {
 			c.close()
 			return
@@ -233,7 +284,12 @@ func closeWith(ws *websocket.Conn, code int, reason string) {
 	_ = ws.Close()
 }
 
-func (h *Hub) attach(ws *websocket.Conn, profile string) *conn {
+// attach registers an authenticated connection. A revoke can land between
+// the check and this point, and would then have found nothing to close, so
+// the profile is looked up again once the connection is registered: a
+// connection never outlives its profile's revoke. It returns nil, having
+// closed the socket, if the profile is gone.
+func (h *Hub) attach(ws *websocket.Conn, profile, origin, key string) *conn {
 	c := &conn{hub: h, ws: ws, profile: profile, pending: map[string]chan result{}, closed: make(chan struct{})}
 	h.mu.Lock()
 	old := h.conns[profile]
@@ -241,6 +297,10 @@ func (h *Hub) attach(ws *websocket.Conn, profile string) *conn {
 	h.mu.Unlock()
 	if old != nil {
 		old.closeCode(CloseReplaced, "replaced by a newer connection")
+	}
+	if still, ok := h.Store.Lookup(profile, origin); !ok || still != key {
+		c.closeCode(CloseAuth, "token refused: pair again")
+		return nil
 	}
 	return c
 }

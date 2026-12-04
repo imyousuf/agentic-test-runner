@@ -184,6 +184,9 @@ type rig struct {
 	hub *Hub
 	srv *httptest.Server
 	url string
+
+	mu     sync.Mutex
+	nonces map[*websocket.Conn]string // the daemon's challenge, per connection
 }
 
 func newRig(t *testing.T) *rig {
@@ -191,7 +194,7 @@ func newRig(t *testing.T) *rig {
 	h := NewHub(NewStore(filepath.Join(t.TempDir(), TokensFileName)), NewPairing())
 	srv := httptest.NewServer(http.HandlerFunc(h.ServeWS))
 	t.Cleanup(func() { h.Close(); srv.Close() })
-	return &rig{hub: h, srv: srv, url: "ws" + strings.TrimPrefix(srv.URL, "http")}
+	return &rig{hub: h, srv: srv, url: "ws" + strings.TrimPrefix(srv.URL, "http"), nonces: map[*websocket.Conn]string{}}
 }
 
 func (r *rig) dial(t *testing.T, origin string) (*websocket.Conn, *http.Response, error) {
@@ -200,7 +203,35 @@ func (r *rig) dial(t *testing.T, origin string) (*websocket.Conn, *http.Response
 	if origin != "" {
 		hdr.Set("Origin", origin)
 	}
-	return websocket.DefaultDialer.Dial(r.url, hdr)
+	c, resp, err := websocket.DefaultDialer.Dial(r.url, hdr)
+	if err != nil {
+		return c, resp, err
+	}
+	m, err := readMsg(t, c)
+	if err != nil || m.Type != "challenge" || len(m.Nonce) < 32 {
+		t.Fatalf("no challenge first: %+v %v", m, err)
+	}
+	r.mu.Lock()
+	r.nonces[c] = m.Nonce
+	r.mu.Unlock()
+	return c, resp, nil
+}
+
+// hello authenticates c as the extension does: it proves it holds token
+// without sending it, and checks the daemon's proof in the welcome.
+func (r *rig) hello(t *testing.T, c *websocket.Conn, profile, token string) (wire, error) {
+	t.Helper()
+	r.mu.Lock()
+	dn := r.nonces[c]
+	r.mu.Unlock()
+	en := newNonce()
+	key := hashToken(token)
+	_ = c.WriteJSON(wire{Type: "hello", Profile: profile, Nonce: en, Proof: proof(key, "client", dn, en)})
+	m, err := readMsg(t, c)
+	if err == nil && m.Type == "welcome" && m.Proof != proof(key, "daemon", dn, en) {
+		t.Fatalf("the daemon's proof does not check out: %+v", m)
+	}
+	return m, err
 }
 
 func readMsg(t *testing.T, c *websocket.Conn) (wire, error) {
@@ -249,7 +280,15 @@ func TestWSRefusesOtherOrigins(t *testing.T) {
 
 func TestWSRequiresAuthFirst(t *testing.T) {
 	r := newRig(t)
-	for _, first := range []wire{{Type: "tabs"}, {Type: "hello"}, {Type: "hello", Token: "atrx_forged"}, {Type: "pair", Code: "AAAAAAAA"}} {
+	_, profile, _ := r.pair(t)
+	for _, first := range []wire{
+		{Type: "tabs"}, {Type: "hello"}, {Type: "hello", Token: "atrx_forged"},
+		// The token itself is no longer accepted on the wire, nor a proof
+		// made without it, nor a replayed or too-short nonce.
+		{Type: "hello", Profile: profile, Nonce: strings.Repeat("a", 43), Proof: "00"},
+		{Type: "hello", Profile: profile, Nonce: "short", Proof: proof("k", "client", "x", "short")},
+		{Type: "pair", Code: "AAAAAAAA"},
+	} {
 		c, _, err := r.dial(t, testOrigin)
 		if err != nil {
 			t.Fatal(err)
@@ -284,8 +323,7 @@ func TestPairHelloTabsExtractRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	_ = c.WriteJSON(wire{Type: "hello", Token: token})
-	if m, err := readMsg(t, c); err != nil || m.Type != "welcome" || m.Profile != profile {
+	if m, err := r.hello(t, c, profile, token); err != nil || m.Type != "welcome" || m.Profile != profile {
 		t.Fatalf("hello: %+v %v", m, err)
 	}
 	_ = c.WriteJSON(wire{Type: "tabs", Tabs: []Tab{{TabID: 7, URL: "http://127.0.0.1/inbox", Title: "Inbox", Shared: true, Profile: "spoofed"}}})
@@ -329,8 +367,7 @@ func TestPairHelloTabsExtractRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c2.Close()
-	_ = c2.WriteJSON(wire{Type: "hello", Token: token})
-	if _, err := readMsg(t, c2); closeCode(err) != CloseAuth {
+	if _, err := r.hello(t, c2, profile, token); closeCode(err) != CloseAuth {
 		t.Fatalf("revoked token accepted: %v", err)
 	}
 	if _, err := r.hub.Extract(ctx, profile, 7, nil); !errors.Is(err, ErrNotConnected) {
@@ -363,8 +400,7 @@ func TestNewerConnectionReplacesOlder(t *testing.T) {
 	defer old.Close()
 	c, _, _ := r.dial(t, testOrigin)
 	defer c.Close()
-	_ = c.WriteJSON(wire{Type: "hello", Token: token})
-	if m, _ := readMsg(t, c); m.Profile != profile {
+	if m, _ := r.hello(t, c, profile, token); m.Profile != profile {
 		t.Fatal(m)
 	}
 	if _, err := readMsg(t, old); closeCode(err) != CloseReplaced {

@@ -1,6 +1,9 @@
 package api
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -76,9 +79,13 @@ func TestGuardLetsThePairedExtensionInButNotWithoutAToken(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the extension origin did not get past the guard: %v %v", resp, err)
 		}
-		_ = c.WriteJSON(first)
 		_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
 		var m map[string]any
+		if err := c.ReadJSON(&m); err != nil || m["type"] != "challenge" {
+			t.Fatalf("no challenge first: %v %v", m, err)
+		}
+		_ = c.WriteJSON(first)
+		m = nil
 		err = c.ReadJSON(&m)
 		var ce *websocket.CloseError
 		if !errors.As(err, &ce) || ce.Code != extension.CloseAuth {
@@ -88,7 +95,7 @@ func TestGuardLetsThePairedExtensionInButNotWithoutAToken(t *testing.T) {
 	}
 
 	// With a paired token, the same origin is welcomed.
-	_, token, err := hub.Store.Add("test", extOrigin)
+	p, token, err := hub.Store.Add("test", extOrigin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,8 +104,17 @@ func TestGuardLetsThePairedExtensionInButNotWithoutAToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	_ = c.WriteJSON(map[string]string{"type": "hello", "token": token})
 	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var ch struct{ Nonce string }
+	if err := c.ReadJSON(&ch); err != nil {
+		t.Fatal(err)
+	}
+	// The proof the extension makes: HMAC keyed with the token's SHA-256.
+	sum := sha256.Sum256([]byte(token))
+	en := strings.Repeat("e", 43)
+	mac := hmac.New(sha256.New, []byte(hex.EncodeToString(sum[:])))
+	mac.Write([]byte("atr-ext-client|" + ch.Nonce + "|" + en))
+	_ = c.WriteJSON(map[string]string{"type": "hello", "profile": p.Name, "nonce": en, "proof": hex.EncodeToString(mac.Sum(nil))})
 	var m map[string]any
 	if err := c.ReadJSON(&m); err != nil || m["type"] != "welcome" {
 		t.Fatalf("paired token refused: %v %v", m, err)

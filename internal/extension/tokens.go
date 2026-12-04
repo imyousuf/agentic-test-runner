@@ -32,9 +32,35 @@ type Profile struct {
 }
 
 // Store persists paired profiles at mode 0600.
+//
+// More than one process writes the file: every daemon (one per port) and the
+// CLI when no daemon is running. Each change is a read, modify and write, so
+// it is done under a lock on a sibling file that other processes honour too;
+// without it a daemon recording a connection could write back a profile that
+// another process had just revoked.
 type Store struct {
 	mu   sync.Mutex
 	path string
+}
+
+// locked runs fn holding the store's lock in this process and across
+// processes.
+func (s *Store) locked(fn func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return fmt.Errorf("creating state directory: %w", err)
+	}
+	f, err := os.OpenFile(s.path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("opening the token store lock: %w", err)
+	}
+	defer f.Close()
+	if err := lockFile(f); err != nil {
+		return fmt.Errorf("locking the token store: %w", err)
+	}
+	defer func() { _ = unlockFile(f) }()
+	return fn()
 }
 
 // NewStore returns a store backed by path.
@@ -74,22 +100,33 @@ func (s *Store) save(ps []Profile) error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	// A temporary file of its own, so that a crash midway never leaves a
+	// half-written store behind.
+	tmp, err := os.CreateTemp(filepath.Dir(s.path), TokensFileName+".*.tmp")
+	if err != nil {
 		return fmt.Errorf("writing token store: %w", err)
 	}
-	// WriteFile keeps the mode of an existing file; insist on 0600.
-	if err := os.Chmod(tmp, 0o600); err != nil {
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("writing token store: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("writing token store: %w", err)
+	}
+	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	return os.Rename(tmp.Name(), s.path)
 }
 
 // List returns the paired profiles, by name.
 func (s *Store) List() ([]Profile, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ps, err := s.load()
+	var ps []Profile
+	err := s.locked(func() (err error) {
+		ps, err = s.load()
+		return err
+	})
 	sort.Slice(ps, func(i, j int) bool { return ps[i].Name < ps[j].Name })
 	return ps, err
 }
@@ -111,9 +148,15 @@ func ProfileName(label string) string {
 
 // Add pairs a new profile and returns it with its token. A name already in
 // use gets a numeric suffix.
-func (s *Store) Add(label, origin string) (Profile, string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Store) Add(label, origin string) (p Profile, token string, err error) {
+	err = s.locked(func() error {
+		p, token, err = s.add(label, origin)
+		return err
+	})
+	return p, token, err
+}
+
+func (s *Store) add(label, origin string) (Profile, string, error) {
 	ps, err := s.load()
 	if err != nil {
 		return Profile{}, "", err
@@ -148,30 +191,58 @@ func (s *Store) Add(label, origin string) (Profile, string, error) {
 // Verify returns the profile a token belongs to, provided the connection
 // comes from the Origin the token was paired from.
 func (s *Store) Verify(token, origin string) (Profile, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ps, err := s.load()
-	if err != nil {
-		return Profile{}, err
-	}
-	h := hashToken(token)
-	for i, p := range ps {
-		if subtle.ConstantTimeCompare([]byte(p.TokenHash), []byte(h)) == 1 {
-			if p.Origin != origin {
-				return Profile{}, ErrBadToken
+	return s.VerifyHash(hashToken(token), origin)
+}
+
+// VerifyHash is Verify for a token known only by its SHA-256, as the
+// extension proves it (see the handshake in hub.go).
+func (s *Store) VerifyHash(h, origin string) (found Profile, err error) {
+	err = s.locked(func() error {
+		ps, err := s.load()
+		if err != nil {
+			return err
+		}
+		for i, p := range ps {
+			if subtle.ConstantTimeCompare([]byte(p.TokenHash), []byte(h)) == 1 {
+				if p.Origin != origin {
+					return ErrBadToken
+				}
+				ps[i].LastSeen = time.Now().UTC()
+				_ = s.save(ps)
+				found = ps[i]
+				return nil
 			}
-			ps[i].LastSeen = time.Now().UTC()
-			_ = s.save(ps)
-			return ps[i], nil
+		}
+		return ErrBadToken
+	})
+	return found, err
+}
+
+// Lookup returns the token hash of a profile that is paired from origin, for
+// the handshake. It reports false for anything else.
+func (s *Store) Lookup(name, origin string) (string, bool) {
+	ps, err := s.List()
+	if err != nil {
+		return "", false
+	}
+	for _, p := range ps {
+		if p.Name == name && p.Origin == origin {
+			return p.TokenHash, true
 		}
 	}
-	return Profile{}, ErrBadToken
+	return "", false
 }
 
 // Revoke removes a profile. It reports whether one was removed.
-func (s *Store) Revoke(name string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Store) Revoke(name string) (removed bool, err error) {
+	err = s.locked(func() error {
+		removed, err = s.revoke(name)
+		return err
+	})
+	return removed, err
+}
+
+func (s *Store) revoke(name string) (bool, error) {
 	ps, err := s.load()
 	if err != nil {
 		return false, err

@@ -270,6 +270,10 @@ func (s *Server) handleExtensionProfiles(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// The token's hash is the handshake's key: it stays in the token file.
+	for i := range ps {
+		ps[i].TokenHash = ""
+	}
 	writeSuccess(w, map[string]any{"profiles": ps, "count": len(ps)})
 }
 
