@@ -59,12 +59,14 @@ const ALL_SITES = ["https://*/*", "http://*/*"];
 // forgetEverything ends every follow and share and gives back what Chrome
 // granted for them: on revoke, on Disconnect, and before a new pairing, so
 // nothing chosen for one daemon carries over to the next.
-async function forgetEverything() {
-  const st = await sharedTabs();
-  await chrome.storage.session.set({ sharedTabs: {}, followedWindows: {}, shareTabList: false });
-  const origins = [...new Set(Object.values(st))].map((o) => o + "/*");
-  await chrome.permissions.remove({ origins: [...ALL_SITES, ...origins] }).catch(() => {});
-  await chrome.permissions.remove({ permissions: ["tabs"] }).catch(() => {});
+function forgetEverything() {
+  return mutate(async () => {
+    const st = await sharedTabs();
+    await chrome.storage.session.set({ sharedTabs: {}, followedWindows: {}, shareTabList: false });
+    const origins = [...new Set(Object.values(st))].map((o) => o + "/*");
+    await chrome.permissions.remove({ origins: [...ALL_SITES, ...origins] }).catch(() => {});
+    await chrome.permissions.remove({ permissions: ["tabs"] }).catch(() => {});
+  });
 }
 
 // originOf, isShared and tabsToReport (what may be told to the daemon).
@@ -75,8 +77,24 @@ function setStatus(state, detail) {
   chrome.runtime.sendMessage({ cmd: "status-changed", status }).catch(() => {});
 }
 
-function send(msg) {
-  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+// send writes to sock, only while it is still the current connection and
+// the daemon on it has proved itself. Work started on one connection (a
+// reading, a tab list) never lands on another, nor on anything that has not
+// passed the handshake.
+function send(msg, sock = ws) {
+  if (sock && sock === ws && sock.readyState === WebSocket.OPEN && sock.atr && sock.atr.authed) {
+    sock.send(JSON.stringify(msg));
+  }
+}
+
+// mutate serialises every change to what is followed or shared: each one
+// reads the latest state inside its turn, so two changes at once cannot
+// write back a share the other had ended.
+let mutating = Promise.resolve();
+function mutate(fn) {
+  const next = mutating.then(fn, fn);
+  mutating = next.catch(() => {});
+  return next;
 }
 
 async function connect(pair) {
@@ -112,9 +130,19 @@ async function connect(pair) {
     ws = null;
     for (const resolve of pending.values()) resolve({ ok: false, error: "disconnected" });
     pending.clear();
+    if (ev.code === 4001 && !(sock.atr && sock.atr.authed) && !disconnecting) {
+      // Refused before anything proved it was the daemon. That may be the
+      // daemon not knowing the token, or whatever else holds the port, so
+      // nothing is forgotten on its word: retry later, and the popup says
+      // to pair again if it keeps happening.
+      setStatus("refused", ev.reason || "the daemon did not accept this browser's token; pair again if this persists");
+      retryTimer = setTimeout(() => connect(), retryMs);
+      retryMs = Math.min(retryMs * 2, 60000);
+      return;
+    }
     if (ev.code === 4001) {
-      // Revoked, or a token the daemon does not know: forget it. After
-      // "Disconnect" in the popup that is what was asked for.
+      // Revoked by the daemon this browser authenticated to, or the
+      // "Disconnect" the person asked for: forget the token.
       await chrome.storage.local.set({ token: "", profile: "" });
       await forgetEverything();
       if (disconnecting) {
@@ -200,7 +228,7 @@ async function handle(m, port, sock) {
       sendTabs();
       break;
     case "extract":
-      send(await extract(m));
+      send(await extract(m), sock);
       break;
     case "reply": {
       const resolve = pending.get(m.id);
@@ -351,8 +379,9 @@ function sendTabs() {
   clearTimeout(tabsTimer);
   tabsTimer = setTimeout(async () => {
     updateBadges();
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    send({ type: "tabs", tabs: await collectTabs() });
+    const sock = ws;
+    if (!sock || !sock.atr || !sock.atr.authed) return;
+    send({ type: "tabs", tabs: await collectTabs() }, sock);
   }, 300);
 }
 
@@ -368,34 +397,36 @@ chrome.tabs.onUpdated.addListener(async (id, change) => {
   // Without the "tabs" permission Chrome hides the URL of a page on a site
   // the extension may not read, so ask for the tab rather than trust
   // change.url: no URL means it left.
-  const st = await sharedTabs();
-  if (st[id]) {
-    const t = await chrome.tabs.get(id).catch(() => null);
-    if (!t || originOf(t.url || "") !== st[id]) {
-      delete st[id];
-      await chrome.storage.session.set({ sharedTabs: st });
+  await mutate(async () => {
+    const st = await sharedTabs();
+    if (st[id]) {
+      const t = await chrome.tabs.get(id).catch(() => null);
+      if (!t || originOf(t.url || "") !== st[id]) {
+        delete st[id];
+        await chrome.storage.session.set({ sharedTabs: st });
+      }
     }
-  }
+  });
   if (change.url || change.title || change.status || change.discarded !== undefined) sendTabs();
 });
-chrome.tabs.onRemoved.addListener(async (id) => {
+chrome.tabs.onRemoved.addListener((id) => mutate(async () => {
   const st = await sharedTabs();
   if (st[id]) {
     delete st[id];
     await chrome.storage.session.set({ sharedTabs: st });
   }
-});
+}));
 chrome.storage.onChanged.addListener(sendTabs);
 
 // A closed window's ID is not reused while the browser runs, but following
 // ends with the window all the same: nothing is left recorded for it.
-chrome.windows.onRemoved.addListener(async (id) => {
+chrome.windows.onRemoved.addListener((id) => mutate(async () => {
   const fw = await followedWindows();
   if (fw[id]) {
     delete fw[id];
     await chrome.storage.session.set({ followedWindows: fw });
   }
-});
+}));
 
 // An alarm restarts the connection if the worker was stopped while idle.
 chrome.alarms.create("atr-keepalive", { periodInMinutes: 0.5 });
@@ -421,7 +452,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return { ok: true };
       }
       case "share-tab-list":
-        await chrome.storage.session.set({ shareTabList: !!msg.on });
+        await mutate(() => chrome.storage.session.set({ shareTabList: !!msg.on }));
         return { ok: true };
       case "request":
         return request(msg.kind, msg.url);
@@ -438,18 +469,20 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           setStatus("unpaired");
         }
         return { ok: true };
-      case "share-tab": {
-        const st = await sharedTabs();
-        if (msg.on) st[msg.tabId] = msg.origin; else delete st[msg.tabId];
-        await chrome.storage.session.set({ sharedTabs: st });
+      case "share-tab":
+        await mutate(async () => {
+          const st = await sharedTabs();
+          if (msg.on) st[msg.tabId] = msg.origin; else delete st[msg.tabId];
+          await chrome.storage.session.set({ sharedTabs: st });
+        });
         return { ok: true };
-      }
-      case "follow-window": {
-        const fw = await followedWindows();
-        if (msg.on) fw[msg.windowId] = true; else delete fw[msg.windowId];
-        await chrome.storage.session.set({ followedWindows: fw });
+      case "follow-window":
+        await mutate(async () => {
+          const fw = await followedWindows();
+          if (msg.on) fw[msg.windowId] = true; else delete fw[msg.windowId];
+          await chrome.storage.session.set({ followedWindows: fw });
+        });
         return { ok: true };
-      }
       case "reconnect":
         await connect();
         return { ok: true };

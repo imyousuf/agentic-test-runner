@@ -133,10 +133,13 @@ wire. With K the hex SHA-256 of the token (all the daemon keeps of it):
     extension -> {"type":"hello","profile":P,"nonce":Ne,"proof":HMAC(K,"atr-ext-client|"+Nd+"|"+Ne)}
     daemon    -> {"type":"welcome","profile":P,"proof":HMAC(K,"atr-ext-daemon|"+Nd+"|"+Ne)}
 
-The extension acts on nothing until the daemon's proof checks out, so a
-process that takes the port while the daemon is down learns nothing it can
-replay and gets no page read; a `paired` message counts only while the
-extension is pairing. Every change to the token file is made under a lock
+The extension acts on nothing, and sends nothing but the handshake, until the
+daemon's proof checks out, so a process that takes the port while the daemon
+is down learns nothing it can replay, gets no tab list and no page read, and a
+reading started on one connection never lands on another. A `paired` message
+counts only while the extension is pairing, and a 4001 close before the
+daemon has proved itself forgets nothing: the extension keeps its token,
+shows "Token not accepted" and retries. Every change to the token file is made under a lock
 that every daemon and the CLI honour, so a revoke cannot be written back, and
 a connection that was being set up while its profile was revoked is closed as
 it is registered.
@@ -176,7 +179,10 @@ Incognito tabs are never reported (`extension/sharing.js`, tested by
 extension tabs) all go through `ops.Tabs`. Tabs from the person's own browser
 are listed only for a caller holding the token in `~/.atr/mcp-token` (the CLI
 and `atr mcp serve` send it); anyone else gets ATR's own browser and a `note`
-saying why the rest is missing. A `note` also says when the list is empty
+saying why the rest is missing. A client sends the token only on the routes
+that need it, and only after the daemon has proved it holds it too
+(`GET /api/v1/whoami?nonce=N` answers an HMAC over the client's nonce), so a
+process squatting on the port while the daemon is down never receives it. A `note` also says when the list is empty
 because no extension is connected or nothing is followed. Each tab:
 
 ```json

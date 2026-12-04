@@ -54,7 +54,7 @@ func daemonExtensionTabs(ctx context.Context) ([]ops.ExtensionTab, error) {
 	if err != nil {
 		return nil, err
 	}
-	if t := api.ReadMCPToken(); t != "" {
+	if t := api.TokenFor(state.Endpoint); t != "" {
 		req.Header.Set("Authorization", "Bearer "+t)
 	}
 	resp, err := http.DefaultClient.Do(req)

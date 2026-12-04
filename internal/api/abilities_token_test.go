@@ -47,3 +47,37 @@ func TestThePersonsBrowserNeedsTheToken(t *testing.T) {
 		}
 	}
 }
+
+// A client sends the token only to a daemon that proves it holds it.
+func TestTheTokenGoesOnlyToADaemonThatProvesIt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if _, err := loadOrCreateMCPToken(); err != nil {
+		t.Fatal(err)
+	}
+	token := ReadMCPToken()
+
+	real := &Server{abilities: &abilities{mcpToken: token}}
+	realSrv := httptest.NewServer(http.HandlerFunc(real.handleWhoAmI))
+	defer realSrv.Close()
+	if TokenFor(realSrv.URL) != token {
+		t.Fatal("the real daemon was not trusted")
+	}
+
+	// Something else on a port: it answers, but cannot prove the token.
+	var got []string
+	impostor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("Authorization"))
+		writeSuccess(w, map[string]string{"proof": strings.Repeat("0", 64)})
+	}))
+	defer impostor.Close()
+	if TokenFor(impostor.URL) != "" {
+		t.Fatal("an impostor was given the token")
+	}
+	for _, a := range got {
+		if a != "" {
+			t.Fatalf("the token reached the impostor: %q", a)
+		}
+	}
+}

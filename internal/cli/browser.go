@@ -1093,9 +1093,12 @@ func apiRequestRaw(method, path string, body interface{}) (*api.APIResponse, err
 		req.Header.Set("Content-Type", "application/json")
 	}
 	// The daemon answers with anything from the person's own browser only
-	// to a caller holding this machine's token.
-	if t := api.ReadMCPToken(); t != "" {
-		req.Header.Set("Authorization", "Bearer "+t)
+	// to a caller holding this machine's token. It is sent only where it is
+	// needed, and only to a daemon that has proved it holds it too.
+	if needsToken(path) {
+		if t := api.TokenFor(endpoint); t != "" {
+			req.Header.Set("Authorization", "Bearer "+t)
+		}
 	}
 
 	client := &http.Client{Timeout: 30 * time.Second}
@@ -1361,4 +1364,11 @@ stop:
 
 	fmt.Printf("Recorded %d steps to %s\n", eventCount, outputPath)
 	return nil
+}
+
+// needsToken reports whether a daemon route answers with the person's own
+// browser, and so needs the token.
+func needsToken(path string) bool {
+	p, _, _ := strings.Cut(path, "?")
+	return p == "/tabs" || p == "/watch/status"
 }

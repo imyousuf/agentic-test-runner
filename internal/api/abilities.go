@@ -2,15 +2,20 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/imyousuf/agentic-test-runner/internal/events"
@@ -52,6 +57,80 @@ func ReadMCPToken() string {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
+}
+
+// WhoAmIPath is where a client asks the daemon to prove it holds the token
+// before the client sends it.
+const WhoAmIPath = "/api/v1/whoami"
+
+func daemonProof(token, nonce string) string {
+	m := hmac.New(sha256.New, []byte(token))
+	m.Write([]byte("atr-daemon|" + nonce))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// handleWhoAmI answers GET /api/v1/whoami?nonce=N with an HMAC over the
+// client's nonce, keyed by the token. Whatever else holds the port while
+// the daemon is down cannot answer it, so a client never hands it the token.
+func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
+	nonce := r.URL.Query().Get("nonce")
+	if len(nonce) < 32 || len(nonce) > 128 || s.abilities.mcpToken == "" {
+		writeError(w, http.StatusBadRequest, "nonce of 32 to 128 characters required")
+		return
+	}
+	writeSuccess(w, map[string]string{"proof": daemonProof(s.abilities.mcpToken, nonce)})
+}
+
+// TokenFor returns the token to send to the daemon at endpoint, but only once
+// the daemon there has proved it holds the same token; otherwise "". The
+// answer is remembered for the process.
+func TokenFor(endpoint string) string {
+	token := ReadMCPToken()
+	if token == "" || endpoint == "" {
+		return ""
+	}
+	proved.Lock()
+	defer proved.Unlock()
+	if ok, seen := proved.m[endpoint]; seen {
+		if ok {
+			return token
+		}
+		return ""
+	}
+	ok := proveDaemon(endpoint, token)
+	proved.m[endpoint] = ok
+	if ok {
+		return token
+	}
+	return ""
+}
+
+var proved = struct {
+	sync.Mutex
+	m map[string]bool
+}{m: map[string]bool{}}
+
+func proveDaemon(endpoint, token string) bool {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return false
+	}
+	nonce := base64.RawURLEncoding.EncodeToString(raw)
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(strings.TrimRight(endpoint, "/") + WhoAmIPath + "?nonce=" + nonce)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Data struct {
+			Proof string `json:"proof"`
+		} `json:"data"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) != nil {
+		return false
+	}
+	return hmac.Equal([]byte(body.Data.Proof), []byte(daemonProof(token, nonce)))
 }
 
 // bearerOK reports whether r carries the daemon's token.
@@ -242,6 +321,7 @@ func (s *Server) registerAbilityRoutes() {
 	s.mux.HandleFunc("/api/v1/extension/profiles", s.handleExtensionProfiles)
 	s.mux.HandleFunc("/api/v1/extension/revoke", s.handleExtensionRevoke)
 	s.mux.HandleFunc("/api/v1/tabs", s.handleTabs)
+	s.mux.HandleFunc(WhoAmIPath, s.handleWhoAmI)
 	s.mux.HandleFunc("/api/v1/watch/status", s.handleWatchStatus)
 	s.mux.HandleFunc("/api/v1/watch/reload", s.handleWatchReload)
 	s.mux.Handle(MCPPath, s.abilities.mcp)

@@ -62,6 +62,10 @@ function renderHeader(status, settings) {
   if (status.state === "revoked") {
     text = "Revoked";
     dot.classList.add("bad");
+  } else if (status.state === "refused") {
+    // Refused before anything proved it was the daemon: kept, and retried.
+    text = "Token not accepted";
+    dot.classList.add("bad");
   } else if (!paired) {
     text = "Not paired";
   } else if (status.state === "connected") {

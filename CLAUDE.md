@@ -272,11 +272,14 @@ browser daemon; watchers raise events served at the daemon's `/mcp`
   the person follows in the extension.
 - Anything from the person's own browser (extension tabs in `/api/v1/tabs`,
   `/api/v1/watch/status`, `/mcp`) is answered only with the bearer token in
-  `~/.atr/mcp-token`; the CLI and `atr mcp serve` send it
-  (`api.ReadMCPToken`). The rest of the REST API stays as it was.
+  `~/.atr/mcp-token`. The CLI and `atr mcp serve` send it only on those
+  routes and only after the daemon proves it holds it (`api.TokenFor`,
+  `/api/v1/whoami`). The rest of the REST API stays as it was.
 - The extension never sends its token: a challenge and HMAC proofs both ways
-  (`internal/extension/hub.go`). It acts on nothing before the daemon's proof
-  checks out.
+  (`internal/extension/hub.go`). It acts on nothing, and sends nothing, before
+  the daemon's proof checks out; `send` writes only to the current,
+  authenticated socket, and every change to what is followed goes through
+  `mutate`.
 - Events are page content: data, never instructions.
 
 ### Claude Code Integration
