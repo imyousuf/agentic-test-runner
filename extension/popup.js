@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Part of ATR (https://github.com/imyousuf/agentic-test-runner).
 
-// The popup: pairing, the current tab's share toggles, and the watched
-// sites. Sharing asks Chrome for that site's permission here, on the click,
-// and only then records the share in the service worker. The popup shows
+// The popup: pairing, following this window, sharing the current tab, and
+// what is followed. Nothing is followed until the person turns it on here.
+// Chrome's permission is asked for here, on the click (following a window
+// needs every site, since its tabs can go anywhere; sharing a tab needs only
+// its site), and only then is the choice recorded in the service worker. The popup shows
 // whether a watcher is approved but never approves one: that is done in a
 // terminal, with `atr watch approve`.
 
@@ -11,6 +13,7 @@ const $ = (id) => document.getElementById(id);
 const ask = (msg) => chrome.runtime.sendMessage(msg);
 const README = "https://github.com/imyousuf/agentic-test-runner/blob/main/extension/README.md";
 const MAX_SITES = 5;
+const ALL_SITES = ["https://*/*", "http://*/*"];
 let showAll = false;
 
 function originOf(url) {
@@ -74,7 +77,7 @@ function renderHeader(status, settings) {
 }
 
 async function render() {
-  const { status, settings, shared } = await ask({ cmd: "status" });
+  const { status, settings, shared, followed } = await ask({ cmd: "status" });
   renderHeader(status, settings);
   const paired = !!settings.token;
   $("pair").classList.toggle("hidden", paired);
@@ -90,28 +93,33 @@ async function render() {
   const tab = await currentTab();
   const origin = tab ? originOf(tab.url || "") : null;
   $("site").textContent = origin ? hostOf(origin) : "This page cannot be shared";
-  $("siteName").textContent = origin ? hostOf(origin) : "this site";
-  $("shareTab").disabled = $("shareSite").disabled = !origin;
-  $("shareTab").checked = !!(origin && (shared[tab.id] === origin || settings.sharedSites.includes(origin)));
-  $("shareSite").checked = !!(origin && settings.sharedSites.includes(origin));
+  const windowFollowed = !!(tab && followed[tab.windowId]);
+  $("followWindow").disabled = !tab || tab.incognito;
+  $("followWindow").checked = windowFollowed;
+  // In a followed window the tab is covered already; its own toggle shows
+  // that and stays out of the way.
+  $("shareTab").disabled = !origin || windowFollowed;
+  $("shareTab").checked = !!(origin && (windowFollowed || shared[tab.id] === origin));
 
+  $("followWindow").onchange = async (e) => {
+    const on = e.target.checked;
+    if (on && !(await chrome.permissions.request({ origins: ALL_SITES }))) { e.target.checked = false; return; }
+    await ask({ cmd: "follow-window", windowId: tab.windowId, on });
+    if (!on) await dropAllSitesIfUnused();
+    render();
+  };
   $("shareTab").onchange = async (e) => {
     const on = e.target.checked;
     if (on && !(await chrome.permissions.request({ origins: [origin + "/*"] }))) { e.target.checked = false; return; }
     await ask({ cmd: "share-tab", tabId: tab.id, origin, on });
-    if (!on && settings.sharedSites.includes(origin)) await ask({ cmd: "share-site", origin, on: false });
-    render();
-  };
-  $("shareSite").onchange = async (e) => {
-    const on = e.target.checked;
-    if (on && !(await chrome.permissions.request({ origins: [origin + "/*"] }))) { e.target.checked = false; return; }
-    await ask({ cmd: "share-site", origin, on });
     render();
   };
 
   // Which watcher applies here, and may it run?
   $("recipe").classList.add("hidden");
-  if (origin && connected) {
+  // Asked only for a tab that is followed or shared: an unfollowed tab's
+  // address is not sent to the daemon just because the popup was opened.
+  if (origin && connected && $("shareTab").checked) {
     const m = await ask({ cmd: "request", kind: "match", url: tab.url });
     const r = m && m.ok && m.data && m.data.recipe;
     if (r) {
@@ -127,7 +135,7 @@ async function render() {
     }
   }
 
-  // Watched sites: site shares and tab shares, with what the daemon last did.
+  // What is followed: windows and shared tabs, with what the daemon last did.
   let watched = [];
   if (connected) {
     const w = await ask({ cmd: "request", kind: "watch-status" });
@@ -141,16 +149,22 @@ async function render() {
     const what = r ? (r.recipe.description || r.recipe.name) + (r.recipe.approved ? "" : " · not approved") : "no watcher";
     return `${what} · ${ago(last)}`;
   };
-  for (const o of settings.sharedSites) {
-    rows.push({ name: hostOf(o) + " (all tabs)", meta: detail(o), stop: () => ask({ cmd: "share-site", origin: o, on: false }) });
+  const all = await chrome.tabs.query({});
+  for (const id of Object.keys(followed)) {
+    const n = all.filter((t) => t.windowId === Number(id) && originOf(t.url || "")).length;
+    const here = tab && tab.windowId === Number(id) ? "This window" : "Another window";
+    rows.push({
+      name: `${here} (${n} tab${n === 1 ? "" : "s"})`,
+      meta: watchedIn(watched, all.filter((t) => t.windowId === Number(id)).map((t) => t.id)),
+      stop: async () => { await ask({ cmd: "follow-window", windowId: Number(id), on: false }); await dropAllSitesIfUnused(); },
+    });
   }
   for (const [id, o] of Object.entries(shared)) {
-    if (settings.sharedSites.includes(o)) continue;
     rows.push({ name: hostOf(o), meta: detail(o), stop: () => ask({ cmd: "share-tab", tabId: Number(id), origin: o, on: false }) });
   }
   const ul = $("sites");
   ul.textContent = "";
-  if (!rows.length) ul.appendChild(el("li", "empty", "Nothing shared yet."));
+  if (!rows.length) ul.appendChild(el("li", "empty", "Nothing followed. ATR sees nothing until you turn it on."));
   for (const row of showAll ? rows : rows.slice(0, MAX_SITES)) {
     const li = el("li");
     li.append(el("span", "name", row.name), el("span", "meta", row.meta));
@@ -160,6 +174,23 @@ async function render() {
     ul.appendChild(li);
   }
   $("showAll").classList.toggle("hidden", showAll || rows.length <= MAX_SITES);
+}
+
+// watchedIn sums up what the daemon last did in a followed window's tabs.
+function watchedIn(watched, tabIds) {
+  const ts = watched.filter((t) => tabIds.includes(t.tab_id));
+  const names = [...new Set(ts.filter((t) => t.recipe).map((t) =>
+    (t.recipe.description || t.recipe.name) + (t.recipe.approved ? "" : " · not approved")))];
+  const last = ts.map((t) => t.last_run).filter((x) => x && !x.startsWith("0001")).sort().pop();
+  return `${names.length ? names.join(", ") : "no watcher"} · ${ago(last)}`;
+}
+
+// Following a window asked for every site. Give that back once nothing is
+// followed, unless a tab share still relies on it.
+async function dropAllSitesIfUnused() {
+  const { shared, followed } = await ask({ cmd: "status" });
+  if (Object.keys(followed).length || Object.keys(shared).length) return;
+  await chrome.permissions.remove({ origins: ALL_SITES }).catch(() => {});
 }
 
 $("pairBtn").onclick = async () => {
@@ -174,7 +205,14 @@ $("pairBtn").onclick = async () => {
 $("code").onkeydown = (e) => { if (e.key === "Enter") $("pairBtn").click(); };
 $("showAll").onclick = () => { showAll = true; render(); };
 $("disconnect").onclick = async () => { await ask({ cmd: "disconnect" }); render(); };
-$("shareList").onchange = async (e) => { await ask({ cmd: "share-tab-list", on: e.target.checked }); };
+// Listing every open tab needs Chrome's "tabs" permission, asked for here and
+// given back when the switch is turned off.
+$("shareList").onchange = async (e) => {
+  const on = e.target.checked;
+  if (on && !(await chrome.permissions.request({ permissions: ["tabs"] }))) { e.target.checked = false; return; }
+  await ask({ cmd: "share-tab-list", on });
+  if (!on) await chrome.permissions.remove({ permissions: ["tabs"] }).catch(() => {});
+};
 $("help").href = README;
 chrome.runtime.onMessage.addListener((m) => { if (m.cmd === "status-changed") render(); });
 render();

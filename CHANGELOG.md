@@ -7,9 +7,11 @@
 **Browser abilities, watch tier** ([docs](docs/browser-abilities.md)). A
 Manifest V3 extension in `extension/` connects your own Chrome, Edge or Brave
 to the browser daemon over a loopback WebSocket, paired with a one-time code
-(`atr extension pair`, `list`, `revoke`). It reports the tabs you share (all
-your tabs only if you turn that on in its popup), and for those tabs it
-reads what approved watchers ask for.
+(`atr extension pair`, `list`, `revoke`). It follows nothing until you tell
+it to: in its popup you follow a window (every tab in it, including new ones,
+for this browser session) or share a single tab. It reports only those tabs
+(all your tabs only if you turn that on too), and for them it reads what
+approved watchers ask for.
 `atr browser tabs` (and `browser_tabs` over REST and MCP) lists both
 browsers with a `source` field. Watchers are recipes with a pure JavaScript
 `detect` run in a sealed goja runtime, and run only while their digest is

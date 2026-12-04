@@ -4,8 +4,9 @@
 // ATR Browser Abilities: the watch tier.
 //
 // This service worker keeps one loopback WebSocket to the ATR browser daemon
-// (ws://127.0.0.1:<port>/api/v1/extension/ws). It reports open tabs and, only
-// for tabs or sites the person shared from the popup, runs the declarative
+// (ws://127.0.0.1:<port>/api/v1/extension/ws). It follows nothing until the
+// person says so in the popup: a window they follow, or a tab they share. For
+// those tabs only, it reports them and runs the declarative
 // extract steps that approved watchers ask for, in an isolated world. It
 // never uses chrome.debugger, never clicks, types or navigates, and never
 // runs code sent by the daemon: the daemon sends data (an extract spec), and
@@ -26,21 +27,44 @@ const pending = new Map(); // request ID -> resolve
 let disconnecting = false;
 
 async function settings() {
-  return chrome.storage.local.get({
-    port: DEFAULT_PORT,
-    token: "",
-    profile: "",
-    sharedSites: [],
-    shareTabList: false, // "Let ATR see my open tabs": off unless turned on
-  });
+  const s = await chrome.storage.local.get({ port: DEFAULT_PORT, token: "", profile: "" });
+  // "Let ATR see my open tabs": off unless turned on, and only for this
+  // browser session, like everything else that decides what is followed.
+  const { shareTabList = false } = await chrome.storage.session.get("shareTabList");
+  return { ...s, shareTabList };
 }
 
-// Shared tabs live in session storage: tab IDs mean nothing after a browser
-// restart. Each records the origin it was shared at; navigating elsewhere
-// ends the share.
+// Shared tabs and followed windows live in session storage: their IDs mean
+// nothing after a browser restart, and following has to be asked for again.
+// A shared tab records the origin it was shared at; navigating elsewhere ends
+// the share. A followed window covers every tab in it until the person stops
+// or the window closes.
 async function sharedTabs() {
   const { sharedTabs = {} } = await chrome.storage.session.get("sharedTabs");
   return sharedTabs;
+}
+
+async function followedWindows() {
+  const { followedWindows = {} } = await chrome.storage.session.get("followedWindows");
+  return followedWindows;
+}
+
+// Early builds could share a whole site and keep the open-tabs switch across
+// restarts. That followed tabs nobody had asked about, so both are gone;
+// forget anything left over.
+chrome.storage.local.remove(["sharedSites", "shareTabList"]).catch(() => {});
+
+const ALL_SITES = ["https://*/*", "http://*/*"];
+
+// forgetEverything ends every follow and share and gives back what Chrome
+// granted for them: on revoke, on Disconnect, and before a new pairing, so
+// nothing chosen for one daemon carries over to the next.
+async function forgetEverything() {
+  const st = await sharedTabs();
+  await chrome.storage.session.set({ sharedTabs: {}, followedWindows: {}, shareTabList: false });
+  const origins = [...new Set(Object.values(st))].map((o) => o + "/*");
+  await chrome.permissions.remove({ origins: [...ALL_SITES, ...origins] }).catch(() => {});
+  await chrome.permissions.remove({ permissions: ["tabs"] }).catch(() => {});
 }
 
 // originOf, isShared and tabsToReport (what may be told to the daemon).
@@ -71,17 +95,16 @@ async function connect(pair) {
   setStatus("connecting", `127.0.0.1:${port}`);
   const sock = new WebSocket(`ws://127.0.0.1:${port}/api/v1/extension/ws`);
   ws = sock;
-  sock.onopen = () => {
-    if (pair) {
-      sock.send(JSON.stringify({ type: "pair", code: pair.code, label: pair.label, version: chrome.runtime.getManifest().version }));
-    } else {
-      sock.send(JSON.stringify({ type: "hello", token: s.token, version: chrome.runtime.getManifest().version }));
-    }
-  };
+  // Nothing is sent until the daemon's challenge arrives, and nothing it
+  // says is acted on until it has proved it holds this browser's token (see
+  // the handshake in internal/extension/hub.go). Whatever else may be
+  // listening on the port while the daemon is down learns nothing and gets
+  // nothing done.
+  sock.atr = { pair, authed: false };
   sock.onmessage = (ev) => {
     let m;
     try { m = JSON.parse(ev.data); } catch (e) { return; }
-    handle(m, port).catch((e) => console.warn("ATR:", e));
+    handle(m, port, sock).catch((e) => console.warn("ATR:", e));
   };
   sock.onclose = async (ev) => {
     clearInterval(pingTimer);
@@ -93,6 +116,7 @@ async function connect(pair) {
       // Revoked, or a token the daemon does not know: forget it. After
       // "Disconnect" in the popup that is what was asked for.
       await chrome.storage.local.set({ token: "", profile: "" });
+      await forgetEverything();
       if (disconnecting) {
         disconnecting = false;
         setStatus("unpaired");
@@ -117,11 +141,57 @@ async function connect(pair) {
   };
 }
 
-async function handle(m, port) {
+const VERSION = chrome.runtime.getManifest().version;
+
+async function hmacHex(keyText, msg) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(keyText), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(msg));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256Hex(text) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function nonce() {
+  const b = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function handle(m, port, sock) {
+  const st = sock.atr;
+  if (m.type === "challenge") {
+    if (st.daemonNonce || typeof m.nonce !== "string") return;
+    st.daemonNonce = m.nonce;
+    if (st.pair) {
+      sock.send(JSON.stringify({ type: "pair", code: st.pair.code, label: st.pair.label, version: VERSION }));
+      return;
+    }
+    const s = await settings();
+    st.key = await sha256Hex(s.token);
+    st.extNonce = nonce();
+    const proof = await hmacHex(st.key, `atr-ext-client|${st.daemonNonce}|${st.extNonce}`);
+    sock.send(JSON.stringify({ type: "hello", profile: s.profile, nonce: st.extNonce, proof, version: VERSION }));
+    return;
+  }
+  if (m.type === "welcome" && !st.authed && !st.pair && st.extNonce) {
+    const want = await hmacHex(st.key, `atr-ext-daemon|${st.daemonNonce}|${st.extNonce}`);
+    if (m.proof !== want) {
+      setStatus("disconnected", "something other than the ATR daemon answered on this port");
+      sock.close();
+      return;
+    }
+    st.authed = true;
+  } else if (m.type === "paired" && !st.authed && st.pair && st.daemonNonce && m.token) {
+    await chrome.storage.local.set({ token: m.token, profile: m.profile, port });
+    st.authed = true;
+  } else if (!st.authed) {
+    return; // nothing is obeyed before the daemon has proved itself
+  }
   switch (m.type) {
     case "paired":
-      await chrome.storage.local.set({ token: m.token, profile: m.profile, port });
-      // fall through to welcome
     case "welcome":
       retryMs = 1000;
       setStatus("connected", m.profile);
@@ -162,9 +232,10 @@ function request(kind, url) {
 async function updateBadges() {
   const s = await settings();
   const st = await sharedTabs();
+  const fw = await followedWindows();
   const tabs = await chrome.tabs.query({});
   for (const t of tabs) {
-    const on = !!s.token && isShared(t, s, st);
+    const on = !!s.token && isShared(t, st, fw);
     chrome.action.setBadgeText({ tabId: t.id, text: on ? "●" : "" }).catch(() => {});
     chrome.action.setTitle({ tabId: t.id, title: on ? "Shared with ATR" : "ATR" }).catch(() => {});
     if (on) chrome.action.setBadgeBackgroundColor({ tabId: t.id, color: "#0f7b7b" }).catch(() => {});
@@ -188,19 +259,28 @@ async function extract(m) {
   const reply = { type: "result", id: m.id };
   try {
     const tab = await chrome.tabs.get(m.tab_id);
-    const s = await settings();
-    if (!isShared(tab, s, await sharedTabs())) {
+    const st = await sharedTabs();
+    const fw = await followedWindows();
+    if (!isShared(tab, st, fw)) {
       return { ...reply, ok: false, error: "this tab is not shared" };
     }
+    // The page can change between that check and the injection. A shared tab
+    // may be read only at the site it was shared at; a followed window's tab
+    // only while it is still in that window (checked again below).
+    const only = fw[tab.windowId] ? null : st[tab.id];
     const [res] = await chrome.scripting.executeScript({
       target: { tabId: m.tab_id },
       world: "ISOLATED",
       func: runExtract,
-      args: [m.spec || {}],
+      args: [m.spec || {}, only],
     });
     const snapshot = res && res.result;
     if (!snapshot) return { ...reply, ok: false, error: "the page returned nothing" };
-    if (JSON.stringify(snapshot).length > MAX_SNAPSHOT) {
+    const now = await chrome.tabs.get(m.tab_id).catch(() => null);
+    if (!now || !isShared({ ...now, url: snapshot.url }, await sharedTabs(), await followedWindows())) {
+      return { ...reply, ok: false, error: "the tab stopped being shared while it was read" };
+    }
+    if (new TextEncoder().encode(JSON.stringify(snapshot)).length > MAX_SNAPSHOT) {
       return { ...reply, ok: false, error: "the reading is too large" };
     }
     return { ...reply, ok: true, snapshot };
@@ -211,10 +291,12 @@ async function extract(m) {
 
 // runExtract runs in the page's isolated world: it can read the DOM, and
 // page script cannot see or change it. It reads only what the spec names.
-function runExtract(spec) {
+function runExtract(spec, onlyOrigin) {
+  if (location.protocol !== "https:" && location.protocol !== "http:") return null;
+  if (onlyOrigin && location.origin !== onlyOrigin) return null;
   const clean = (s, max) => {
     s = String(s == null ? "" : s).replace(/\s+/g, " ").trim();
-    max = max || 200;
+    max = Math.min(max || 200, 4000);
     return s.length > max ? s.slice(0, max) : s;
   };
   const q = (root, sel) => {
@@ -252,7 +334,7 @@ function runExtract(spec) {
     let els = [];
     try { els = Array.from(document.querySelectorAll(spec.items.selector)); } catch (e) {}
     out.item_count = els.length;
-    out.items = els.slice(0, spec.items.limit || 50).map((el) => {
+    out.items = els.slice(0, Math.min(spec.items.limit || 50, 200)).map((el) => {
       const o = {};
       for (const [k, f] of Object.entries(spec.items.fields || {})) o[k] = read(el, f);
       return o;
@@ -262,7 +344,7 @@ function runExtract(spec) {
 }
 
 async function collectTabs() {
-  return tabsToReport(await chrome.tabs.query({}), await settings(), await sharedTabs());
+  return tabsToReport(await chrome.tabs.query({}), await settings(), await sharedTabs(), await followedWindows());
 }
 
 function sendTabs() {
@@ -278,10 +360,42 @@ chrome.tabs.onCreated.addListener(sendTabs);
 chrome.tabs.onRemoved.addListener(sendTabs);
 chrome.tabs.onReplaced.addListener(sendTabs);
 chrome.tabs.onActivated.addListener(sendTabs);
-chrome.tabs.onUpdated.addListener((id, change) => {
+chrome.tabs.onAttached.addListener(sendTabs); // moved into a window
+chrome.tabs.onDetached.addListener(sendTabs); // moved out of one
+chrome.tabs.onUpdated.addListener(async (id, change) => {
+  // A tab share ends for good when the tab leaves the site it was shared at;
+  // coming back later does not share it again.
+  // Without the "tabs" permission Chrome hides the URL of a page on a site
+  // the extension may not read, so ask for the tab rather than trust
+  // change.url: no URL means it left.
+  const st = await sharedTabs();
+  if (st[id]) {
+    const t = await chrome.tabs.get(id).catch(() => null);
+    if (!t || originOf(t.url || "") !== st[id]) {
+      delete st[id];
+      await chrome.storage.session.set({ sharedTabs: st });
+    }
+  }
   if (change.url || change.title || change.status || change.discarded !== undefined) sendTabs();
 });
+chrome.tabs.onRemoved.addListener(async (id) => {
+  const st = await sharedTabs();
+  if (st[id]) {
+    delete st[id];
+    await chrome.storage.session.set({ sharedTabs: st });
+  }
+});
 chrome.storage.onChanged.addListener(sendTabs);
+
+// A closed window's ID is not reused while the browser runs, but following
+// ends with the window all the same: nothing is left recorded for it.
+chrome.windows.onRemoved.addListener(async (id) => {
+  const fw = await followedWindows();
+  if (fw[id]) {
+    delete fw[id];
+    await chrome.storage.session.set({ followedWindows: fw });
+  }
+});
 
 // An alarm restarts the connection if the worker was stopped while idle.
 chrome.alarms.create("atr-keepalive", { periodInMinutes: 0.5 });
@@ -295,17 +409,19 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     switch (msg.cmd) {
       case "status":
-        return { status, settings: await settings(), shared: await sharedTabs() };
+        return { status, settings: await settings(), shared: await sharedTabs(), followed: await followedWindows() };
       case "pair": {
         const code = String(msg.code || "").replace(/[\s-]/g, "").toUpperCase();
         if (!/^[A-Z0-9]{8}$/.test(code)) return { error: "Enter the 8-character code, like ABCD-EFGH." };
+        // The port is saved only once the pairing succeeds ("paired"), so a
+        // mistyped one never gets the old token sent to it.
         const port = Number(msg.port) || DEFAULT_PORT;
-        await chrome.storage.local.set({ port });
+        await forgetEverything();
         await connect({ code, label: browserName(), port });
         return { ok: true };
       }
       case "share-tab-list":
-        await chrome.storage.local.set({ shareTabList: !!msg.on });
+        await chrome.storage.session.set({ shareTabList: !!msg.on });
         return { ok: true };
       case "request":
         return request(msg.kind, msg.url);
@@ -314,9 +430,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         // clears the token. Offline, just forget it here.
         if (ws && ws.readyState === WebSocket.OPEN) {
           disconnecting = true;
-          await request("disconnect");
+          const r = await request("disconnect");
+          if (!r || !r.ok) disconnecting = false;
         } else {
           await chrome.storage.local.set({ token: "", profile: "" });
+          await forgetEverything();
           setStatus("unpaired");
         }
         return { ok: true };
@@ -326,11 +444,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         await chrome.storage.session.set({ sharedTabs: st });
         return { ok: true };
       }
-      case "share-site": {
-        const s = await settings();
-        const sites = s.sharedSites.filter((o) => o !== msg.origin);
-        if (msg.on) sites.push(msg.origin);
-        await chrome.storage.local.set({ sharedSites: sites });
+      case "follow-window": {
+        const fw = await followedWindows();
+        if (msg.on) fw[msg.windowId] = true; else delete fw[msg.windowId];
+        await chrome.storage.session.set({ followedWindows: fw });
         return { ok: true };
       }
       case "reconnect":

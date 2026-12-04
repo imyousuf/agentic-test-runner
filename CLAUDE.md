@@ -254,6 +254,12 @@ browser daemon; watchers raise events served at the daemon's `/mcp`
   `GET /api/v1/extension/ws` from an exactly allowed extension origin. The
   origin is not authentication; the first socket message must carry the
   paired token (or a pairing code). Do not widen it to other routes.
+- The extension **follows nothing by default**. A tab is shared only while
+  it is in a window the person follows, or stays on the site they shared it
+  at; both live in session storage, so a restart follows nothing again.
+  `extension/sharing.js` decides it, tested by `make extension-test`. Do not
+  add anything that follows a tab, window or site without the person asking
+  for it in the popup, or that outlives the browser session.
 - The extension sends **data**, never code: `runExtract` in
   `extension/background.js` is the only code that touches a page.
 - `internal/watcher` runs `detect` in its own sealed goja runtime with only

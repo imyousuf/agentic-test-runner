@@ -4,11 +4,14 @@ A Manifest V3 extension for Chrome (and other Chromium browsers: Edge and
 Brave run the same build) that connects **your own browser** to your local
 ATR browser daemon. It is the *watch tier* of ATR's browser abilities:
 
-- it reports your open tabs (ID, URL, title) to the daemon, so
-  `atr browser tabs` shows them next to the tabs of the browser ATR drives;
-- for tabs or sites **you share** from its popup, it reads the parts of the
-  page an approved watcher asks for (a declarative extract spec), so the
-  daemon can raise events such as "new mail in Gmail".
+- it follows nothing until you tell it to. In its popup you can **follow a
+  window** (every tab in it, including new ones) or **share a tab**;
+- for those tabs only, it reports them (ID, URL, title) to the daemon, so
+  `atr browser tabs` shows them next to the tabs of the browser ATR drives,
+  and reads the parts of the page an approved watcher asks for (a
+  declarative extract spec), so the daemon can raise events such as "new
+  mail in Gmail". Listing every open tab is a separate switch, off by
+  default.
 
 <p>
   <img src="../docs/images/extension-popup-light.png" width="320" alt="The ATR popup, light: connected; the current tab (mail.google.com) shared; Watching for: new mail (Gmail), not approved, with the atr watch approve hint; two watched sites with their last check">
@@ -43,20 +46,23 @@ Nothing is minified, bundled or vendored; there is no build step.
 
 | Permission | Why |
 |---|---|
-| `tabs` | To see which tabs you shared, to mark them with a badge, and, only if you turn on **Let ATR see my open tabs**, to list all your open tabs. |
-| `scripting` | To run `runExtract` in a tab you shared, in an isolated world (page script cannot see or change it). |
-| `storage` | The daemon port, this browser's token, and what you shared. Per-tab shares are kept in session storage and end when the browser closes. |
+| `activeTab` | So the popup can see the tab it was opened on. |
+| `scripting` | To run `runExtract` in a followed or shared tab, in an isolated world (page script cannot see or change it). |
+| `storage` | The daemon port and this browser's token. What you follow and share, and the open-tabs switch, are kept in session storage and end when the browser closes. |
 | `alarms` | A 30-second alarm restarts the connection if Chrome stopped the service worker while idle. |
-| Optional host permissions (`https://*/*`, `http://*/*`) | **Requested one site at a time**, when you share a tab or a site from the popup, and only for that site. Nothing is granted at install. |
+| Optional host permissions (`https://*/*`, `http://*/*`) | Asked for on the click: every site when you follow a window (its tabs can go anywhere), or one site when you share a tab. Given back when nothing needs them, and on revoke or Disconnect. Nothing is granted at install. |
+| Optional `tabs` | Asked for only when you turn on **Let ATR see my open tabs**, and given back when you turn it off. Without it the extension cannot see the address or title of a tab it was not given. |
 
 Incognito windows are not allowed (`"incognito": "not_allowed"`).
 
-**What the daemon learns about your tabs.** By default, only the tabs you
-shared (their ID, URL and title). Anything that asks the daemon,
+**What the daemon learns about your tabs.** By default, nothing. After that,
+only the tabs in windows you follow and the tabs you share (their ID, URL,
+title, and whether one of them has the focus). Anything that asks the daemon,
 `atr browser tabs` or an agent through MCP, sees only those. The toggle
 **Let ATR see my open tabs (titles and URLs)** at the bottom of the popup,
-off by default, sends the URL and title of every normal tab too, so an agent
-can see what you have open; it still reads no page you did not share.
+off by default and only for this browser session, sends the URL and title of
+every normal tab too, so an agent can see what you have open; it still reads
+no page you did not follow or share.
 
 ## Load it unpacked
 
@@ -90,26 +96,31 @@ in `chrome.storage.local` and sends as the first message of every connection.
 The daemon keeps only its SHA-256, in `~/.atr/extension-tokens.json` (mode
 0600), bound to this extension's origin.
 
-## Share a tab or a site
+## Follow a window or share a tab
 
-Open the popup on the tab you want watched:
+The extension follows nothing until you tell it to. In the popup:
 
-- **Share this tab**: this tab, while it stays on this site;
-- **Share all tabs on <site>**: every tab on that origin.
+- **Follow this window**: every tab in this window, on whatever site it is,
+  including tabs you open or move into it later, until you turn it off or
+  close the window. Chrome asks once for permission to read all sites, since
+  a followed window's tabs can go anywhere; it is given back when nothing is
+  followed any more.
+- **Share this tab**: just this tab, while it stays on this site. Chrome asks
+  for that site's permission the first time.
 
-Chrome asks for that site's permission the first time. A shared tab shows a
-dot on the ATR toolbar icon ("Shared with ATR" on hover); nothing is drawn
-in the page. Nothing you have not shared is ever read; the daemon also only
-schedules watchers on tabs the extension reports as shared, and the
-extension refuses any other.
+Both last only for this browser session: after a restart nothing is followed
+until you turn it on again. A followed or shared tab shows a dot on the ATR
+toolbar icon ("Shared with ATR" on hover); nothing is drawn in the page.
+Nothing else is ever read; the daemon also only schedules watchers on tabs the
+extension reports as shared, and the extension refuses any other.
 
 If a watcher applies to the tab, the popup says what it watches for
 ("Watching for: new mail (Gmail)") and whether it is approved. The popup
 never approves code: it tells you the command, `atr watch approve <name>`,
 which shows what the watcher reads and its code before you agree.
 
-**Watched sites** lists what you shared, with the watcher and its last
-check, and a **Stop** button for each.
+**Following** lists the windows you follow and the tabs you share, with the
+watcher and its last check, and a **Stop** button for each.
 
 ## Revoke it
 

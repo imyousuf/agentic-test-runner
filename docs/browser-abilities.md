@@ -1,8 +1,9 @@
 # Browser abilities (B1: the watch tier)
 
 ATR's browser daemon can see **your own browser**, not only the one it
-drives, through the ATR extension. It lists your tabs, and for tabs or sites
-you share it runs approved **watchers** that turn page changes into events
+drives, through the ATR extension. It follows nothing until you tell it to;
+for the windows you follow and the tabs you share it runs approved
+**watchers** that turn page changes into events
 ("new mail in Gmail", "new LinkedIn message", "new text in Google
 Messages"). The events are served over MCP, using the Events extension, to a
 client such as battosai.
@@ -47,7 +48,7 @@ sakabato's `mcpclient` keeps only `extensions`.
 atr browser start                      # the daemon
 # Load extension/ unpacked (see extension/README.md), then:
 atr extension pair                     # one-time code for the popup
-# In the popup: enter the code, then "Share this tab" on your Gmail tab.
+# In the popup: enter the code, then "Follow this window" (or "Share this tab").
 atr watch list                         # watchers, approved or not
 atr watch approve gmail-inbox          # shows the code and the digest; asks
 atr browser tabs                       # both browsers, with "source"
@@ -58,8 +59,11 @@ atr events info                        # the MCP endpoint and its token file
 ## The extension
 
 See [extension/README.md](../extension/README.md) for permissions, loading
-and revoking. In short: `tabs`, `scripting`, `storage`, `alarms`, and host
-permission only for the sites you share, requested one at a time.
+and revoking. In short: `activeTab`, `scripting`, `storage`, `alarms`; the
+`tabs` permission only while the open-tabs switch is on; and host permission
+asked for on the click: every site while a window is followed (its
+tabs can go anywhere; given back when nothing is followed), or one site for a
+shared tab.
 
 The service worker keeps one WebSocket to the daemon and sends a ping every
 20 seconds. That traffic is what keeps an MV3 service worker alive (Chrome
@@ -92,9 +96,10 @@ narrow exception**, in `internal/api/guard.go` (`guardWith`) and
   the manifest key (`ggahenbglefbfldmeooekandpabkkaln`), plus any listed in
   `ATR_EXTENSION_IDS`;
 - the Host check still runs;
-- the origin is not authentication: the first message on the socket must be
-  `hello` with this profile's token, or `pair` with a valid code, within 10
-  seconds, or the socket is closed (4001 / 4003).
+- the origin is not authentication. The daemon opens with a `challenge`
+  nonce, and within 10 seconds the extension must answer `hello` with a proof
+  that it holds this profile's token, or `pair` with a valid code, or the
+  socket is closed (4001 / 4003).
 
 Every other route, including `/api/v1/extension/pair`, refuses the extension
 origin exactly as before (tests: `internal/api/guard_extension_test.go`).
@@ -121,19 +126,38 @@ Messages are JSON, bounded at 1 MiB (larger closes the socket); a tab list is
 cut to 500 tabs, and URLs and titles are clipped. A silent socket is dropped
 after 75 seconds.
 
-Any local process can already reach the daemon, and so could ask for a code;
-the code still has to be typed into the extension's popup, which is the
-consent step. Native messaging would remove the port (a possible later
-hardening, per the council).
+The handshake (`internal/extension/hub.go`) never puts the token on the
+wire. With K the hex SHA-256 of the token (all the daemon keeps of it):
+
+    daemon    -> {"type":"challenge","nonce":Nd}
+    extension -> {"type":"hello","profile":P,"nonce":Ne,"proof":HMAC(K,"atr-ext-client|"+Nd+"|"+Ne)}
+    daemon    -> {"type":"welcome","profile":P,"proof":HMAC(K,"atr-ext-daemon|"+Nd+"|"+Ne)}
+
+The extension acts on nothing until the daemon's proof checks out, so a
+process that takes the port while the daemon is down learns nothing it can
+replay and gets no page read; a `paired` message counts only while the
+extension is pairing. Every change to the token file is made under a lock
+that every daemon and the CLI honour, so a revoke cannot be written back, and
+a connection that was being set up while its profile was revoked is closed as
+it is registered.
+
+Pairing is not a boundary against local programs, and is not meant to be:
+loopback is. Any local process can ask the daemon for a code and redeem it
+itself, without the popup, just as it can drive the daemon's own browser.
+What the popup adds is that the person's own browser is paired only when they
+type the code into it. Native messaging would remove the port (a possible
+later hardening).
 
 ## Consent
 
 Nothing is watched without your consent, checked in two places:
 
-1. The extension reports each tab's `shared` flag and refuses an extract for
-   a tab that is not shared. A tab share records the origin it was shared
-   at; navigating elsewhere ends it. Tab shares live in session storage.
-   Site shares are a list of origins you can remove in the popup.
+1. The extension follows nothing by default. A tab is shared only while it is
+   in a window you follow (every tab in it, including ones opened or moved in
+   later, until you stop or the window closes) or while it stays on the site
+   you shared it at. Both live in session storage, so after a browser restart
+   nothing is followed until you turn it on again. The extension reports each
+   tab's `shared` flag and refuses an extract for a tab that is not shared.
 2. The daemon only schedules watchers on tabs reported as shared, and not on
    discarded tabs.
 
@@ -388,12 +412,12 @@ with the unmodified manifest the share is refused and nothing is read.
   paired, Daemon not running, or Revoked.
 - **Not paired:** one field, the code from `atr extension pair` (with
   `:port` appended when the daemon is not on 9333), and Pair.
-- **Paired:** the current tab's site, **Share this tab**, and a smaller
-  **Share all tabs on <site>**. If a recipe matches the tab's URL, "Watching
+- **Paired:** **Follow this window**, then the current tab's site and
+  **Share this tab** (on, and fixed, in a followed window). If a recipe matches the tab's URL, "Watching
   for: <what>" and whether it is approved; if not, the plain hint "Run
   `atr watch approve <name>` to enable". The popup never approves code.
-- **Watched sites:** site, watcher, last check and Stop; five, then "Show
-  all".
+- **Following:** followed windows (with their tab count) and shared tabs,
+  each with its watcher, last check and Stop; five, then "Show all".
 - **Let ATR see my open tabs (titles and URLs):** a small toggle above the
   footer, off by default.
 - **Footer:** Disconnect (revokes this profile on the daemon) and a link to
@@ -403,10 +427,10 @@ with the unmodified manifest the share is refused and nothing is read.
 
 The popup gets its answers over the extension's socket with a `request`
 message (`match`, `watch-status`, `disconnect`), always for the
-connection's own profile. Opening the popup sends the current tab's URL to
-the daemon for `match`, even when the tab list is not shared.
+connection's own profile. The popup asks `match` only for a tab that is
+followed or shared; an unfollowed tab's URL is not sent.
 
-A shared tab shows a dot badge on the toolbar icon, titled "Shared with
+A followed or shared tab shows a dot badge on the toolbar icon, titled "Shared with
 ATR". Nothing is ever drawn in a page.
 
 `atr watch approve <name>` prints the watcher's name, what it raises, its
