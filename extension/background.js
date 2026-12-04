@@ -165,6 +165,9 @@ async function connect(pair) {
     if (ev.code === 4001) {
       // Revoked by the daemon this browser authenticated to: forget the
       // token. (Disconnect detaches its socket first, so it never gets here.)
+      // A connection older than the latest decision, say one a new pairing
+      // is replacing, speaks for a token that is already being replaced.
+      if (sock.atr.gen !== credGen) return;
       await forgetAll();
       setStatus("revoked", ev.reason || "the daemon refused this browser's token; pair again");
       return;
