@@ -14,7 +14,7 @@ ATR browser daemon. It is the *watch tier* of ATR's browser abilities:
   default.
 
 <p>
-  <img src="../docs/images/extension-popup-light.png" width="320" alt="The ATR popup, light: connected; the current tab (mail.google.com) shared; Watching for: new mail (Gmail), not approved, with the atr watch approve hint; two watched sites with their last check">
+  <img src="../docs/images/extension-popup-light.png" width="320" alt="The ATR popup, light: connected; the current tab (mail.google.com) shared, with Follow this whole window off; Watching for: new mail (Gmail), not approved, with the atr watch approve hint; two followed tabs with their last check">
   <img src="../docs/images/extension-popup-dark.png" width="320" alt="The same popup in the dark scheme">
 </p>
 
@@ -100,7 +100,7 @@ The daemon keeps only its SHA-256, in `~/.atr/extension-tokens.json` (mode
 
 The extension follows nothing until you tell it to. In the popup:
 
-- **Follow this window**: every tab in this window, on whatever site it is,
+- **Follow this whole window**: every tab in this window, on whatever site it is,
   including tabs you open or move into it later, until you turn it off or
   close the window. Chrome asks once for permission to read all sites, since
   a followed window's tabs can go anywhere; it is given back when nothing is

@@ -22,22 +22,17 @@
 
   <section id="paired" class="hidden">
     <div class="card">
-      <div class="eyebrow">This window</div>
-      <label class="switch">
-        <input id="followWindow" type="checkbox" role="switch">
-        <span class="track" aria-hidden="true"></span>
-        <span>Follow this window</span>
-      </label>
-      <div class="muted">Every tab in it, including new ones, until you stop or close it.</div>
-    </div>
-
-    <div class="card">
       <div class="eyebrow">Current tab</div>
       <div id="site" class="site"></div>
       <label class="switch">
         <input id="shareTab" type="checkbox" role="switch">
         <span class="track" aria-hidden="true"></span>
         <span>Share this tab</span>
+      </label>
+      <label class="switch small" title="Every tab in this window, including new ones, until you stop or close it">
+        <input id="followWindow" type="checkbox" role="switch">
+        <span class="track" aria-hidden="true"></span>
+        <span>Follow this whole window</span>
       </label>
       <div id="recipe" class="recipe hidden">
         <div>Watching for: <span id="recipeName"></span></div>

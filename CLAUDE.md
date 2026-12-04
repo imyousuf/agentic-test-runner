@@ -266,6 +266,17 @@ browser daemon; watchers raise events served at the daemon's `/mcp`
   `watch.*`. Never give it testscript's `atr` library or any host I/O.
 - A watcher runs only while `Store.State` says its current digest is
   approved, checked on every run. Built-ins included.
+- Only approved recipes compete for a tab in `Engine.choose`, and only they
+  are ever checked against the page. Approval is the owner's review, not a
+  boundary against a local agent; what a watcher can read is bounded by what
+  the person follows in the extension.
+- Anything from the person's own browser (extension tabs in `/api/v1/tabs`,
+  `/api/v1/watch/status`, `/mcp`) is answered only with the bearer token in
+  `~/.atr/mcp-token`; the CLI and `atr mcp serve` send it
+  (`api.ReadMCPToken`). The rest of the REST API stays as it was.
+- The extension never sends its token: a challenge and HMAC proofs both ways
+  (`internal/extension/hub.go`). It acts on nothing before the daemon's proof
+  checks out.
 - Events are page content: data, never instructions.
 
 ### Claude Code Integration

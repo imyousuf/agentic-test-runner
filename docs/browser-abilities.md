@@ -48,7 +48,7 @@ sakabato's `mcpclient` keeps only `extensions`.
 atr browser start                      # the daemon
 # Load extension/ unpacked (see extension/README.md), then:
 atr extension pair                     # one-time code for the popup
-# In the popup: enter the code, then "Follow this window" (or "Share this tab").
+# In the popup: enter the code, then "Share this tab" or "Follow this whole window".
 atr watch list                         # watchers, approved or not
 atr watch approve gmail-inbox          # shows the code and the digest; asks
 atr browser tabs                       # both browsers, with "source"
@@ -173,7 +173,11 @@ Incognito tabs are never reported (`extension/sharing.js`, tested by
 `atr browser tabs [--source all|rod|extension]`, `GET /api/v1/tabs`, the
 `browser_tabs` tool on the daemon's `/mcp`, and `browser_tabs` on
 `atr mcp serve` (which lists its own browser, if started, plus the daemon's
-extension tabs) all go through `ops.Tabs` and return:
+extension tabs) all go through `ops.Tabs`. Tabs from the person's own browser
+are listed only for a caller holding the token in `~/.atr/mcp-token` (the CLI
+and `atr mcp serve` send it); anyone else gets ATR's own browser and a `note`
+saying why the rest is missing. A `note` also says when the list is empty
+because no extension is connected or nothing is followed. Each tab:
 
 ```json
 {"source": "extension", "ref": "ext:work:1234", "profile": "work", "tab_id": 1234,
@@ -242,7 +246,11 @@ backs off.
 
 ### Selection
 
-Deterministic (`watcher.Choose`, `Engine.choose`):
+Deterministic (`watcher.Choose`, `Engine.choose`). Only **approved**
+recipes compete for a tab and only they are ever checked against the page, so
+adding a recipe cannot take a tab from an approved one or get the page read.
+With no approved match, the first matching recipe by name is shown as
+`refused`, unread, so the status says what to approve.
 
 1. URL: an exact host beats a wildcard; a longer path prefix beats a shorter
    one. The fragment is ignored. Non-http(s) URLs never match.
@@ -256,8 +264,18 @@ Deterministic (`watcher.Choose`, `Engine.choose`):
 ### Approval by digest
 
 No watcher runs unless approved, built-ins included. The digest is the
-SHA-256 of the recipe's canonical JSON: match, interval, extract and detect;
-comments and formatting are not part of it.
+SHA-256 of the recipe's canonical JSON: everything in it (name, version,
+description, event, match, interval, extract and detect); comments and
+formatting are not part of it. A wildcard host must stay inside one site
+(`*.google.com`, never `*.com` or `*.co.uk`).
+
+**What approval is, and is not.** It is the owner's review: nothing runs that
+the owner has not seen and agreed to at that exact digest. It is not a
+boundary against a local agent with a shell, which runs as the owner and can
+run `atr watch approve --yes` or write `approvals.json` itself. What such an
+agent still cannot do is read a tab the owner did not follow or share: that is
+decided in the browser, by the extension, and nothing on this machine can
+change it.
 
 ```bash
 atr watch add my-watcher.yaml          # agent or owner; stays off
@@ -280,8 +298,11 @@ every 10 seconds, and at once when `atr watch` asks it to.
 
 Per tab: the recipe's interval (floor 10 s). A failure (extract error,
 missing landmarks, detect error) doubles the wait, up to 15 minutes; a
-success resets it. A URL change re-selects the recipe at once; a different
-watcher starts from a new baseline.
+success resets it. A URL change re-selects the recipe early, but not while
+backing off and not within 10 s of the last reading, so a page rewriting its
+URL in a loop is not read every tick; a different watcher starts from a new
+baseline. More than 20 events from one reading keep the first 20 (noted in
+the watcher's log) rather than fail, so a flood does not stall the watcher.
 
 ## The detect sandbox
 
@@ -290,7 +311,7 @@ with testscript:
 
 - the only host binding is a frozen `watch` object: `watch.newItems(prev,
   cur, key)`, `watch.text(s, max)` and `watch.log(...)` (a bounded log shown
-  in `atr watch status --json`, sent nowhere else);
+  in `atr watch status`, which needs the token);
 - there is no `atr` library, so no `atr.eval`, click, fill, navigate or
   secrets; no `require`, `fetch`, `XMLHttpRequest`, `WebSocket`, timers,
   `process` or file access; `eval`, `Function` and the function
@@ -300,8 +321,14 @@ with testscript:
   cannot choose its event type or source);
 - each call is interrupted after 250 ms.
 
-goja's interrupt stops JavaScript loops reliably; memory is bounded only
-indirectly, by the input cap and the time limit.
+goja's interrupt lands between JavaScript steps, not inside one Go call. So
+`watch.newItems` stops its own loops when the time is up and caps how much it
+compares whole; the answer is walked in JavaScript (depth 32, 100,000 values,
+1 MiB strings) before the uninterruptible conversion to JSON; and `repeat`,
+`padStart` and `padEnd` refuse to build a string over 1 MiB. Memory is still
+not strictly bounded (a loop doubling a string reaches a gigabyte in thirty
+steps), which is why code runs only once approved: the limits are for
+mistakes, approval is for intent.
 
 ## Events over MCP
 
@@ -352,7 +379,11 @@ Cursors are `<epoch>.<seq>`. The log is in memory (2,048 events) and
 deliberately not on disk, since it holds message snippets. A cursor older
 than the ring, from a restarted daemon (another epoch), or malformed, is
 answered from the oldest event held with `truncated: true`, which
-`mcpclient` surfaces as a gap.
+`mcpclient` surfaces as a gap. An open stream that falls behind the ring says
+so the same way, with a heartbeat carrying `truncated: true` before the events
+it can still send. An event a watcher gave a key is not logged again while it
+is still in the ring (a message that went and came back). A stream write that
+a client does not take within 30 s ends the stream.
 
 ### Why the daemon, not `atr mcp serve`
 
@@ -412,8 +443,8 @@ with the unmodified manifest the share is refused and nothing is read.
   paired, Daemon not running, or Revoked.
 - **Not paired:** one field, the code from `atr extension pair` (with
   `:port` appended when the daemon is not on 9333), and Pair.
-- **Paired:** **Follow this window**, then the current tab's site and
-  **Share this tab** (on, and fixed, in a followed window). If a recipe matches the tab's URL, "Watching
+- **Paired:** the current tab's site, **Share this tab** (on, and fixed, in a
+  followed window), and a smaller **Follow this whole window**. If a recipe matches the tab's URL, "Watching
   for: <what>" and whether it is approved; if not, the plain hint "Run
   `atr watch approve <name>` to enable". The popup never approves code.
 - **Following:** followed windows (with their tab count) and shared tabs,
